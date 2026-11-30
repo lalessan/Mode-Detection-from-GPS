@@ -16,19 +16,24 @@ KEY = os.environ.get("TRANSITLAND_API_KEY") or sys.exit("Set TRANSITLAND_API_KEY
 START, END = "2022-01-01", "2024-01-01"
 OUT = "idfm_gtfs_2022_2023"
 
-# 1. List feed versions in our date range only (fetched_after/fetched_before filters)
+# 1. List feed versions (paginated, collect all then filter locally)
 print("Fetching feed version list from Transitland...", flush=True)
 versions, page = [], 0
-params = {"apikey": KEY, "limit": 100, "fetched_after": START, "fetched_before": END}
+params = {"apikey": KEY, "limit": 100}
 while True:
     page += 1
     print(f"  page {page} ({len(versions)} versions so far)...", flush=True)
     r = requests.get(f"{API}/feeds/{FEED}/feed_versions", params=params, timeout=120)
     r.raise_for_status()
     data = r.json()
-    versions += data["feed_versions"]
+    batch = data["feed_versions"]
+    versions += batch
+    # Early stop: if all versions in this page are past our range, done
+    if batch and all(v["fetched_at"] >= END for v in batch):
+        print(f"  all versions on page {page} are past {END}, stopping.", flush=True)
+        break
     nxt = data.get("meta", {}).get("after")
-    if not nxt or not data["feed_versions"]:
+    if not nxt or not batch:
         break
     params["after"] = nxt
 
