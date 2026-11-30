@@ -74,10 +74,10 @@ class ModeDetectConfig:
 
     # ── Stop proximity (GTFS) ─────────────────────────────────────────
     gtfs_dir: Path | None = None
-    stop_search_radius_m: int = 50       # default / fallback for overall stats
+    stop_search_radius_m: int = 250      # default / fallback for overall stats (student used 250m)
     # Per-mode radii (empirically optimized via test_stop_radii.py):
     bus_stop_radius_m: int = 250         # bus(3) — MIN_DIST best at 250m
-    metro_stop_radius_m: int = 750       # metro(1) — underground GPS noise
+    metro_stop_radius_m: int = 250       # metro(1) — match student's uniform 250m
     rail_stop_radius_m: int = 50         # rail(2) — DURATION dominates at 50m
     tram_stop_radius_m: int = 50         # tram(0) — DURATION dominates at 50m
     bus_seq_radius_m: int = 30           # tighter radius for bus route sequence feature

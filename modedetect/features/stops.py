@@ -156,8 +156,17 @@ def _process_chunk(
             min_dist[j] = dist_m.min()
 
         if mode_mask_arrays is not None:
+            # Overall top-5 nearest stops (any mode) for STOPS_CLOSEST
+            # semantics: "first distance to that mode in sorted top-5 list"
+            overall_top5_idx = idx_arr[:5]
+            overall_top5_dist = dist_m[:5]
             for mode_code in ROUTE_TYPE_NAMES:
-                # Apply per-mode radius cutoff
+                # STOPS_CLOSEST: first hit of this mode in overall top-5
+                top5_hits = mode_mask_arrays[mode_code][overall_top5_idx]
+                if top5_hits.any():
+                    mode_min_dist[mode_code][j] = overall_top5_dist[top5_hits].min()
+
+                # Per-mode radius cutoff for MIN_DIST / DURATION features
                 if mode_radius_m is not None and mode_code in mode_radius_m:
                     cutoff = mode_radius_m[mode_code]
                     within_mode = dist_m <= cutoff
@@ -166,10 +175,6 @@ def _process_chunk(
                 else:
                     mode_idx = idx_arr
                     mode_dist = dist_m
-
-                all_mode_hits = mode_mask_arrays[mode_code][mode_idx]
-                if all_mode_hits.any():
-                    mode_min_dist[mode_code][j] = mode_dist[all_mode_hits].min()
 
                 top5_idx = mode_idx[:5]
                 top5_dist = mode_dist[:5]
@@ -308,7 +313,8 @@ def compute_stop_features(
     _dr = config.stop_search_radius_m
     _n_stops = len(stops_df) if stops_df is not None else 0
     cache_config_key = (
-        f"t{getattr(config, 'tram_stop_radius_m', _dr)}"
+        f"v2"  # v2: STOPS_CLOSEST uses overall top-5 semantics
+        f"_t{getattr(config, 'tram_stop_radius_m', _dr)}"
         f"_m{getattr(config, 'metro_stop_radius_m', _dr)}"
         f"_r{getattr(config, 'rail_stop_radius_m', _dr)}"
         f"_b{getattr(config, 'bus_stop_radius_m', _dr)}"
