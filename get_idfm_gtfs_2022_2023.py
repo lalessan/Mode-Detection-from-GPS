@@ -28,20 +28,21 @@ while True:
     data = r.json()
     batch = data["feed_versions"]
     versions += batch
-    # Early stop: if all versions in this page are past our range, done
-    if batch and all(v["fetched_at"] >= END for v in batch):
-        print(f"  all versions on page {page} are past {END}, stopping.", flush=True)
+    # Early stop: API returns newest-first, so stop once all are before our range
+    if batch and all(v["fetched_at"] < START for v in batch):
+        print(f"  all versions on page {page} are before {START}, stopping.", flush=True)
         break
     nxt = data.get("meta", {}).get("after")
     if not nxt or not batch:
         break
     params["after"] = nxt
 
-# 2. Keep the first snapshot fetched in each month
+# 2. Keep the first snapshot fetched in each month of 2022-2023
 monthly = {}
 for v in sorted(versions, key=lambda v: v["fetched_at"]):
-    monthly.setdefault(v["fetched_at"][:7], v)
-print(f"{len(versions)} versions in range, {len(monthly)} monthly snapshots selected")
+    if START <= v["fetched_at"] < END:
+        monthly.setdefault(v["fetched_at"][:7], v)
+print(f"{len(versions)} total versions fetched, {len(monthly)} monthly snapshots in {START[:4]}-{END[:4]}")
 
 # 3. Download them
 os.makedirs(OUT, exist_ok=True)
