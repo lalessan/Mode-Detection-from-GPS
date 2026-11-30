@@ -188,6 +188,22 @@ class ModeDetector:
         if self._is_multimodal:
             logger.info("Multi-modal labels detected — segmentation will be enabled.")
 
+            # Filter: train only on single-modal trips (multi-modal trips
+            # have mixed GPS signals that confuse the classifier).
+            mode_cols = sorted(
+                c for c in trips_df.columns
+                if c.lower().startswith("mode_") and c.split("_")[-1].isdigit()
+            )
+            extra_cols = [c for c in mode_cols if int(c.split("_")[-1]) >= 2]
+            if extra_cols:
+                mm_mask = trips_df[extra_cols].notna().any(axis=1)
+                mm_keys = set(trips_df.loc[mm_mask, cfg.col_trip_key])
+                n_before = len(trips_df)
+                trips_df = trips_df[~trips_df[cfg.col_trip_key].isin(mm_keys)].copy()
+                gps_df = gps_df[~gps_df[cfg.col_trip_key].isin(mm_keys)].reset_index(drop=True)
+                logger.info("Filtered out %d multi-modal trips for training. %d → %d trips.",
+                            len(mm_keys), n_before, len(trips_df))
+
         # ── Step 1: Clean GPS + motion features + speed filtering ─────
         gps = self._ckpt_load(ckpt, "01_gps_motion.parquet")
         if gps is None:
