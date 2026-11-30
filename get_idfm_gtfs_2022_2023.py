@@ -17,9 +17,12 @@ START, END = "2022-01-01", "2024-01-01"
 OUT = "idfm_gtfs_2022_2023"
 
 # 1. List every archived version of the feed (paginated)
-versions, params = [], {"apikey": KEY, "limit": 100}
+print("Fetching feed version list from Transitland...", flush=True)
+versions, params, page = [], {"apikey": KEY, "limit": 100}, 0
 while True:
-    r = requests.get(f"{API}/feeds/{FEED}/feed_versions", params=params, timeout=60)
+    page += 1
+    print(f"  page {page} ({len(versions)} versions so far)...", flush=True)
+    r = requests.get(f"{API}/feeds/{FEED}/feed_versions", params=params, timeout=120)
     r.raise_for_status()
     data = r.json()
     versions += data["feed_versions"]
@@ -42,10 +45,14 @@ for month, v in sorted(monthly.items()):
     if os.path.exists(path):
         continue
     print(f"{month}: {v['sha1']}  service {v.get('earliest_calendar_date')} -> "
-          f"{v.get('latest_calendar_date')}")
+          f"{v.get('latest_calendar_date')}", flush=True)
     with requests.get(f"{API}/feed_versions/{v['sha1']}/download",
                       params={"apikey": KEY}, stream=True, timeout=600) as r:
         r.raise_for_status()
+        downloaded = 0
         with open(path, "wb") as f:
             for chunk in r.iter_content(1 << 20):
                 f.write(chunk)
+                downloaded += len(chunk)
+                print(f"\r  {downloaded / 1e6:.0f} MB", end="", flush=True)
+        print(f"  -> {path}")
