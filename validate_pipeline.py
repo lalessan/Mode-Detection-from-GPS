@@ -963,6 +963,89 @@ def _load_student_results() -> dict[str, pd.DataFrame]:
     return results
 
 
+# ─────────────────────────────────────────────────────────────────────
+# LEVEL 3B: Diagnostic — modedetect OOF filtered to student's trip population
+# ─────────────────────────────────────────────────────────────────────
+
+def level3b_student_filter_diagnostic(merged_orig, trip_key_col, mode_col):
+    """Evaluate modedetect OOF predictions on only the student's filtered trips.
+
+    This isolates the effect of trip population (aggressive speed filtering)
+    from model/feature differences.
+    """
+    print()
+    print("=" * 60)
+    print("LEVEL 3B: Diagnostic — modedetect evaluated on student's trip population")
+    print("=" * 60)
+
+    oof = _load_oof_predictions()
+    if oof is None:
+        print("  No OOF predictions found — skipping.")
+        return
+
+    # Student's trip keys (after mode remap, speed filtering, etc.)
+    student_keys = set(merged_orig[trip_key_col])
+    oof_keys = set(oof["trip_key"])
+
+    # Intersect: modedetect predictions for trips the student also kept
+    common = student_keys & oof_keys
+    oof_filtered = oof[oof["trip_key"].isin(common)].copy()
+    oof_full = oof.copy()
+
+    print(f"\n  Student trips (after speed filter): {len(student_keys)}")
+    print(f"  Modedetect OOF trips:              {len(oof_keys)}")
+    print(f"  Intersection:                      {len(common)}")
+    print(f"  Trips only in student:             {len(student_keys - oof_keys)}")
+    print(f"  Trips only in modedetect:          {len(oof_keys - student_keys)}")
+
+    if len(oof_filtered) == 0:
+        print("  No overlapping trips — skipping.")
+        return
+
+    # Per-class F1 on student-filtered subset vs full OOF
+    modes = sorted(oof_full["true_label"].unique())
+
+    f1_full = f1_score(oof_full["true_label"], oof_full["pred_label"], average="macro")
+    f1_filt = f1_score(oof_filtered["true_label"], oof_filtered["pred_label"], average="macro")
+
+    report_full = classification_report(oof_full["true_label"], oof_full["pred_label"], output_dict=True)
+    report_filt = classification_report(oof_filtered["true_label"], oof_filtered["pred_label"], output_dict=True)
+
+    print(f"\n  {'Mode':<12} {'Full OOF':>9} {'Student':>9} {'Diff':>8}  {'Full N':>7} {'Filt N':>7}")
+    print("  " + "-" * 60)
+    for mode in modes:
+        rf = report_full.get(mode, {})
+        rs = report_filt.get(mode, {})
+        f1_f = rf.get('f1-score', 0)
+        f1_s = rs.get('f1-score', 0)
+        diff = f1_s - f1_f
+        sign = "+" if diff >= 0 else ""
+        n_full = int(rf.get('support', 0))
+        n_filt = int(rs.get('support', 0))
+        print(f"  {mode:<12} {f1_f:>9.4f} {f1_s:>9.4f} {sign}{diff:>7.4f}  {n_full:>7} {n_filt:>7}")
+    print("  " + "-" * 60)
+    print(f"  {'MACRO':<12} {f1_full:>9.4f} {f1_filt:>9.4f} {'+'if f1_filt-f1_full>=0 else ''}{f1_filt-f1_full:>7.4f}")
+
+    # Show what the student's speed filter removes per mode
+    print(f"\n  --- Trips removed by student's speed filter (per mode) ---")
+    # Count true labels in full OOF vs filtered
+    full_counts = oof_full["true_label"].value_counts()
+    filt_counts = oof_filtered["true_label"].value_counts()
+    print(f"  {'Mode':<12} {'Full':>7} {'After':>7} {'Removed':>8} {'% removed':>10}")
+    print("  " + "-" * 48)
+    for mode in modes:
+        n_f = full_counts.get(mode, 0)
+        n_s = filt_counts.get(mode, 0)
+        n_r = n_f - n_s
+        pct = (n_r / n_f * 100) if n_f > 0 else 0
+        print(f"  {mode:<12} {n_f:>7} {n_s:>7} {n_r:>8} {pct:>9.1f}%")
+
+    # Confusion matrix on filtered subset
+    print(f"\n  --- Confusion Matrix (Modedetect OOF, student-filtered) ---")
+    cm = confusion_matrix(oof_filtered["true_label"], oof_filtered["pred_label"], labels=modes)
+    _print_cm(cm, modes)
+
+
 def level4_multimodal(gps_df, trips_df, model_new):
     """Honest multi-modal evaluation: run segmentation on ALL trips blindly.
 
@@ -1332,6 +1415,9 @@ def main():
 
     # ── Level 3: Confusion matrices ──
     level3_compare_confusion(merged_orig, orig_clf, feature_cols, trip_key_col, mode_col, model_new)
+
+    # ── Level 3B: Diagnostic — student-filter effect ──
+    level3b_student_filter_diagnostic(merged_orig, trip_key_col, mode_col)
 
     # ── Level 4: Multi-modal evaluation ──
     level4_multimodal(gps_df, trips_df, model_new)
