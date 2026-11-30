@@ -16,9 +16,10 @@ KEY = os.environ.get("TRANSITLAND_API_KEY") or sys.exit("Set TRANSITLAND_API_KEY
 START, END = "2022-01-01", "2024-01-01"
 OUT = "idfm_gtfs_2022_2023"
 
-# 1. List every archived version of the feed (paginated)
+# 1. List feed versions in our date range only (fetched_after/fetched_before filters)
 print("Fetching feed version list from Transitland...", flush=True)
-versions, params, page = [], {"apikey": KEY, "limit": 100}, 0
+versions, page = [], 0
+params = {"apikey": KEY, "limit": 100, "fetched_after": START, "fetched_before": END}
 while True:
     page += 1
     print(f"  page {page} ({len(versions)} versions so far)...", flush=True)
@@ -31,18 +32,18 @@ while True:
         break
     params["after"] = nxt
 
-# 2. Keep the first snapshot fetched in each month of 2022-2023
+# 2. Keep the first snapshot fetched in each month
 monthly = {}
 for v in sorted(versions, key=lambda v: v["fetched_at"]):
-    if START <= v["fetched_at"] < END:
-        monthly.setdefault(v["fetched_at"][:7], v)
-print(f"{len(versions)} versions in archive, {len(monthly)} monthly snapshots in range")
+    monthly.setdefault(v["fetched_at"][:7], v)
+print(f"{len(versions)} versions in range, {len(monthly)} monthly snapshots selected")
 
 # 3. Download them
 os.makedirs(OUT, exist_ok=True)
 for month, v in sorted(monthly.items()):
     path = os.path.join(OUT, f"idfm_gtfs_{month}_{v['sha1'][:8]}.zip")
     if os.path.exists(path):
+        print(f"{month}: already downloaded", flush=True)
         continue
     print(f"{month}: {v['sha1']}  service {v.get('earliest_calendar_date')} -> "
           f"{v.get('latest_calendar_date')}", flush=True)
