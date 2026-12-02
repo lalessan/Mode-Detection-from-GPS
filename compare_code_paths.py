@@ -19,6 +19,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pyproj
+from sklearn.neighbors import BallTree
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -214,6 +215,162 @@ def student_trip_statistics(gps: pd.DataFrame, trips_df: pd.DataFrame) -> pd.Dat
     return pd.DataFrame(rows)
 
 
+def student_stop_features(
+    gps: pd.DataFrame, tree: BallTree, stops_df: pd.DataFrame,
+    search_radius_m: int = 250,
+) -> pd.DataFrame:
+    """Student's stop feature logic from generate_statistical_summary_stops.py.
+
+    Uses the same BallTree + stops as modedetect, but applies the student's
+    aggregation: iterate ALL stops (not just top-5) for STOPS_CLOSEST,
+    top-5 for MIN_DIST and DURATION, NaN when duration==0.
+    """
+    QUANTILES = [5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95]
+
+    # Build mode masks
+    mode_mask = {}
+    if "route_type_set" in stops_df.columns:
+        for mc in (0, 1, 2, 3):
+            mode_mask[mc] = stops_df["route_type_set"].apply(lambda s: mc in s).values
+
+    # Query BallTree for ALL stops within radius for every GPS point
+    gps_rad = np.radians(np.column_stack([
+        gps["LATITUDE"].astype("float64").values,
+        gps["LONGITUDE"].astype("float64").values,
+    ]))
+    rad = search_radius_m / 6_371_000.0
+    print(f"    Querying BallTree for {len(gps_rad)} GPS points...")
+    idx_arrays, dist_arrays = tree.query_radius(gps_rad, r=rad, return_distance=True, sort_results=True)
+    dist_arrays_m = [d * 6_371_000.0 for d in dist_arrays]
+
+    # Build per-point "nearest_stops" list matching the student's format
+    # Each element: list of dicts with 'dist_m' and 'r_type'
+    print(f"    Building per-point stop lists...")
+    nearest_stops = []
+    for j in range(len(idx_arrays)):
+        idx_arr = idx_arrays[j]
+        if len(idx_arr) == 0:
+            nearest_stops.append([])
+        else:
+            dist_m = dist_arrays_m[j]
+            stops_list = []
+            for k in range(len(idx_arr)):
+                r_types = []
+                if mode_mask:
+                    for mc in (0, 1, 2, 3):
+                        if mode_mask[mc][idx_arr[k]]:
+                            r_types.append(mc)
+                stops_list.append({"dist_m": dist_m[k], "r_type": r_types})
+            nearest_stops.append(stops_list)
+
+    # Attach to GPS dataframe
+    gps_with_stops = gps.copy()
+    gps_with_stops["_nearest_stops"] = nearest_stops
+
+    # Also need dt for duration
+    gps_with_stops = gps_with_stops.sort_values(["KEY", "timestamp"])
+    gps_with_stops["_dt"] = gps_with_stops.groupby("KEY")["timestamp"].diff().dt.total_seconds()
+
+    # Student's three aggregation functions (verbatim logic)
+    def _calc_min_dist_mode(df_trip):
+        stops_col = df_trip["_nearest_stops"].values
+        mode_dists = {0: [], 1: [], 2: [], 3: []}
+        for stops_array in stops_col:
+            if isinstance(stops_array, list) and len(stops_array) > 0:
+                top_stops = stops_array[:5]
+                for stop in top_stops:
+                    dist = stop["dist_m"]
+                    for rt in stop["r_type"]:
+                        if rt > 3:
+                            continue
+                        mode_dists[rt].append(dist)
+        return {
+            0: np.min(mode_dists[0]) if mode_dists[0] else np.nan,
+            1: np.min(mode_dists[1]) if mode_dists[1] else np.nan,
+            2: np.min(mode_dists[2]) if mode_dists[2] else np.nan,
+            3: np.min(mode_dists[3]) if mode_dists[3] else np.nan,
+        }
+
+    def _calc_duration_near_mode(df_trip):
+        stops_col = df_trip["_nearest_stops"].values
+        dt_values = df_trip["_dt"].values
+        mode_durations = {0: 0, 1: 0, 2: 0, 3: 0}
+        for i in range(1, len(stops_col) - 1):
+            if isinstance(stops_col[i], list) and len(stops_col[i]) > 0:
+                closest_stops = stops_col[i][:5]
+                time_delta = dt_values[i]
+                unique_modes = set()
+                for stop in closest_stops:
+                    for rt in stop["r_type"]:
+                        if rt <= 3:
+                            unique_modes.add(rt)
+                for rt in unique_modes:
+                    mode_durations[rt] += time_delta
+        return {
+            0: mode_durations[0] if mode_durations[0] > 0 else np.nan,
+            1: mode_durations[1] if mode_durations[1] > 0 else np.nan,
+            2: mode_durations[2] if mode_durations[2] > 0 else np.nan,
+            3: mode_durations[3] if mode_durations[3] > 0 else np.nan,
+        }
+
+    def _calc_stop_mode_over_journey(df_trip):
+        """Student iterates ALL stops (not just top-5) per GPS point."""
+        stops_col = df_trip["_nearest_stops"].values
+        mode_dists = {0: [], 1: [], 2: [], 3: []}
+        for stops_array in stops_col:
+            if isinstance(stops_array, list) and len(stops_array) > 0:
+                rt_found = {0: False, 1: False, 2: False, 3: False}
+                for stop in stops_array:
+                    if all(rt_found.values()):
+                        break
+                    dist = stop["dist_m"]
+                    for rt in stop["r_type"]:
+                        if rt > 3:
+                            continue
+                        if not rt_found[rt]:
+                            rt_found[rt] = True
+                            mode_dists[rt].append(dist)
+        return mode_dists
+
+    MODE_NAMES = {0: "TRAM", 1: "METRO", 2: "RAIL", 3: "BUS"}
+    rows = []
+    print(f"    Aggregating stop features per trip...")
+    for trip_key, df_trip in gps_with_stops.groupby("KEY", sort=False):
+        min_dists = _calc_min_dist_mode(df_trip)
+        durations = _calc_duration_near_mode(df_trip)
+        closest = _calc_stop_mode_over_journey(df_trip)
+
+        row = {"TRIP_KEY": trip_key}
+        # Overall stop stats
+        all_min_dist = [s[0]["dist_m"] for s in df_trip["_nearest_stops"].values
+                        if isinstance(s, list) and len(s) > 0]
+        all_counts = [len(s) for s in df_trip["_nearest_stops"].values]
+        row["STOPS_NUM_AVG"] = np.mean(all_counts)
+        row["STOPS_MINDIST_AVG"] = np.mean(all_min_dist) if all_min_dist else np.nan
+
+        for mc, name in MODE_NAMES.items():
+            row[f"MIN_DIST_{name}"] = min_dists[mc]
+            row[f"DURATION_{name}"] = durations[mc]
+            # STOPS_CLOSEST percentiles
+            dists_list = closest[mc]
+            for q in QUANTILES:
+                if dists_list:
+                    row[f"STOPS_CLOSEST_{name}_P{q}"] = pd.Series(dists_list, dtype="float64").quantile(q / 100)
+                else:
+                    row[f"STOPS_CLOSEST_{name}_P{q}"] = np.nan
+
+        # Overall STOPS_MINDIST percentiles
+        for q in QUANTILES:
+            row[f"STOPS_MINDIST_P{q}"] = (
+                pd.Series(all_min_dist, dtype="float64").quantile(q / 100)
+                if all_min_dist else np.nan
+            )
+
+        rows.append(row)
+
+    return pd.DataFrame(rows)
+
+
 def student_percentile_map(gps: pd.DataFrame) -> pd.DataFrame:
     """Student's percentile_map.py — adapted."""
     FEATURES = {
@@ -397,6 +554,68 @@ def main():
     pct_cols = sorted(c for c in student_pct.columns if c != "TRIP_KEY")
     pct_mapping = {c: c for c in pct_cols if c in md_pct.columns}
     compare_features(student_pct, md_pct, pct_mapping, "PERCENTILE MAP")
+
+    # ── Compare stop features ──
+    if GTFS_DIR and GTFS_DIR.exists():
+        print("\n" + "=" * 60)
+        print("STOP FEATURES (same BallTree, two aggregation logics)")
+        print("=" * 60)
+        from modedetect.features.stops import (
+            build_stop_balltree, compute_stop_features, load_gtfs_stops,
+        )
+        from modedetect.config import ModeDetectConfig as _MC
+
+        stops_raw = load_gtfs_stops(GTFS_DIR)
+        tree, stops_df = build_stop_balltree(stops_raw)
+        print(f"  BallTree: {len(stops_df)} stops")
+
+        # Student path
+        t0 = time.time()
+        print("  Student stop features...")
+        student_stops = student_stop_features(student_gps, tree, stops_df, search_radius_m=250)
+        print(f"    Done in {time.time() - t0:.1f}s, shape: {student_stops.shape}")
+
+        # Modedetect path
+        t0 = time.time()
+        print("  Modedetect stop features...")
+        stop_cfg = _MC(
+            col_latitude="LATITUDE", col_longitude="LONGITUDE",
+            col_timestamp="timestamp", col_trip_key="KEY",
+            col_speed_kmh="SPEED", col_main_mode="Main_Mode",
+            stop_search_radius_m=250, bus_stop_radius_m=250,
+            metro_stop_radius_m=250, rail_stop_radius_m=250,
+            tram_stop_radius_m=250,
+        )
+        md_stops = compute_stop_features(md_gps, tree, stops_df, stop_cfg)
+        md_stops = md_stops.rename(columns={"trip_key": "TRIP_KEY"})
+        print(f"    Done in {time.time() - t0:.1f}s, shape: {md_stops.shape}")
+
+        # Build mapping
+        stop_mapping = {
+            "MIN_DIST_TRAM": "MIN_DIST_TRAM",
+            "MIN_DIST_METRO": "MIN_DIST_METRO",
+            "MIN_DIST_RAIL": "MIN_DIST_RAIL",
+            "MIN_DIST_BUS": "MIN_DIST_BUS",
+            "DURATION_TRAM": "DURATION_TRAM",
+            "DURATION_METRO": "DURATION_METRO",
+            "DURATION_RAIL": "DURATION_RAIL",
+            "DURATION_BUS": "DURATION_BUS",
+            "STOPS_MINDIST_AVG": "STOPS_MINDIST_AVG",
+        }
+        # Add percentile columns
+        for mode in ("TRAM", "METRO", "RAIL", "BUS"):
+            for q in range(5, 100, 5):
+                col = f"STOPS_CLOSEST_{mode}_P{q}"
+                if col in student_stops.columns and col in md_stops.columns:
+                    stop_mapping[col] = col
+        for q in range(5, 100, 5):
+            col = f"STOPS_MINDIST_P{q}"
+            if col in student_stops.columns and col in md_stops.columns:
+                stop_mapping[col] = col
+
+        compare_features(student_stops, md_stops, stop_mapping, "STOP FEATURES")
+    else:
+        print("\n  Skipping stop features (GTFS_DIR not set or not found)")
 
     # ── Point-level spot check: compare a few trips' raw motion values ──
     print(f"\n{'=' * 60}")
