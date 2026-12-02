@@ -117,9 +117,12 @@ def _student_bearing_rate(df: pd.DataFrame) -> pd.DataFrame:
             segment["BEARING_DEG"] = bearing_deg
 
             # WGS84 bearing + distance
-            lon0_d, lat0_d, lon1_d, lat1_d = np.degrees((lon0, lat0, lon1, lat1))
+            lon0_d = np.degrees(lon0.values)
+            lat0_d = np.degrees(lat0.values)
+            lon1_d = np.degrees(lon1.values)
+            lat1_d = np.degrees(lat1.values)
             fwd_azimuth, back_azimuth, distance = GEOD.inv(
-                lon0_d.values, lat0_d.values, lon1_d.values, lat1_d.values
+                lon0_d, lat0_d, lon1_d, lat1_d
             )
             fwd_azimuth = (fwd_azimuth + 360) % 360
             segment["BEARING_DEG_WGS84"] = fwd_azimuth
