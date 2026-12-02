@@ -156,15 +156,13 @@ def _process_chunk(
             min_dist[j] = dist_m.min()
 
         if mode_mask_arrays is not None:
-            # Overall top-5 nearest stops (any mode) for STOPS_CLOSEST
-            # semantics: "first distance to that mode in sorted top-5 list"
-            overall_top5_idx = idx_arr[:5]
-            overall_top5_dist = dist_m[:5]
+            # STOPS_CLOSEST: iterate ALL stops within radius to find
+            # the first (closest) stop of each mode.  The student's code
+            # scans all stops, not just the top-5.
             for mode_code in ROUTE_TYPE_NAMES:
-                # STOPS_CLOSEST: first hit of this mode in overall top-5
-                top5_hits = mode_mask_arrays[mode_code][overall_top5_idx]
-                if top5_hits.any():
-                    mode_min_dist[mode_code][j] = overall_top5_dist[top5_hits].min()
+                all_hits = mode_mask_arrays[mode_code][idx_arr]
+                if all_hits.any():
+                    mode_min_dist[mode_code][j] = dist_m[all_hits][0]
 
                 # Per-mode radius cutoff for MIN_DIST / DURATION features
                 if mode_radius_m is not None and mode_code in mode_radius_m:
@@ -461,11 +459,12 @@ def compute_stop_features(
             basic = basic.merge(mode_dur_sum.reset_index().rename(
                 columns={"_key": "trip_key"} | ({"_seg": "segment"} if segment_col else {})
             ), on=merge_cols, how="left")
-            basic[col_dur] = basic[col_dur].fillna(0.0)
+            # Student returns NaN when duration is 0 (no stops of this mode)
+            basic[col_dur] = basic[col_dur].replace(0.0, np.nan)
     else:
         for mode_code, mode_name in ROUTE_TYPE_NAMES.items():
             basic[f"MIN_DIST_{mode_name.upper()}"] = np.nan
-            basic[f"DURATION_{mode_name.upper()}"] = 0.0
+            basic[f"DURATION_{mode_name.upper()}"] = np.nan
 
     # ── Percentile features ───────────────────────────────────────────
     quantiles = config.stop_quantiles
