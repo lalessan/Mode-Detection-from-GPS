@@ -39,7 +39,8 @@ def student_extract_motion_features(df: pd.DataFrame) -> pd.DataFrame:
     """
     df = df.copy()
     df = df.sort_values(["KEY", "timestamp"], kind="mergesort")
-    df = df[~df["timestamp"].duplicated(keep="first")]
+    # Student's original dedup runs per-user file; here we dedup per-trip
+    df = df.drop_duplicates(subset=["KEY", "timestamp"], keep="first")
 
     df["SPEED_MS"] = df["SPEED"] / 3.6
     df["LAT_RAD"] = np.radians(df["LATITUDE"].to_numpy())
