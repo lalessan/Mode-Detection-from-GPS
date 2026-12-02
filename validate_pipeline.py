@@ -430,7 +430,7 @@ def _compare_table(orig_sub, new_sub, col_mapping, label="Feature", compact=Fals
     for orig_col, new_col in col_mapping.items():
         if orig_col in orig_sub.columns and new_col in new_sub.columns:
             aligned = orig_sub[[orig_col]].join(new_sub[[new_col]], how="inner",
-                                                  lsuffix="_orig", rsuffix="_new")
+                                                  suffixes=("_orig", "_new"))
             diff = (aligned.iloc[:, 0] - aligned.iloc[:, 1]).abs()
             corr = aligned.iloc[:, 0].corr(aligned.iloc[:, 1])
             results.append((orig_col, diff.max(), diff.mean(), corr))
