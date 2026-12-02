@@ -209,7 +209,9 @@ class ModeDetector:
         if gps is None:
             gps = remove_invalid_coordinates(gps_df, cfg)
             gaps = warn_temporal_gaps(gps, cfg)
-            gps = drop_trips_with_gaps(gps, gaps, cfg)
+            # Do NOT drop trips with gaps — the student never does this.
+            # extract_point_features() already handles gaps by segmenting
+            # within each trip and computing derivatives per segment.
             gps = drop_short_trips(gps, cfg.min_gps_points, cfg)
             gps = drop_brief_trips(gps, cfg.min_trip_duration_s, cfg)
 
