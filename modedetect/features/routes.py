@@ -285,7 +285,7 @@ def compute_route_features(
         rbt = route_balltrees.get(mode_name)
 
         if rbt is None or rbt.is_empty:
-            result[col] = 0.0
+            result[col] = np.nan
             continue
 
         # ── Chunked BallTree query for this mode ──────────────────────
@@ -310,7 +310,7 @@ def compute_route_features(
                 route_idx_list.append(all_route_ids[i])
 
         if not gps_pos_list:
-            result[col] = 0.0
+            result[col] = np.nan
             continue
 
         flat_gps_pos = np.concatenate(gps_pos_list)
@@ -339,7 +339,9 @@ def compute_route_features(
         best.name = col
 
         result = result.merge(best.reset_index(), on=merge_cols, how="left")
-        result[col] = result[col].fillna(0.0)
+        # Student returns NaN when no route matches a trip.
+        # XGBoost treats NaN (missing) differently from 0.0 — keep NaN.
+        # result[col] = result[col].fillna(0.0)  # ← was a bug
 
     # Clean up and rename
     result = result.drop(columns=["_n_points"])

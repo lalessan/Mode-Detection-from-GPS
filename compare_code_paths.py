@@ -9,6 +9,7 @@ Requires:
     - GPS checkpoint:  checkpoints/gps_linked.parquet
     - Trips CSV:       $TRIPS_PATH  (from .env)
     - GTFS dir:        $GTFS_DIR    (from .env, for stop features)
+    - OSM routes:      $OSM_ROUTES_DIR or 4_Route_Matching/osm_routes/ (for route features)
 """
 
 import os
@@ -25,6 +26,12 @@ from dotenv import load_dotenv
 load_dotenv()
 TRIPS_PATH = Path(os.environ["TRIPS_PATH"])
 GTFS_DIR = Path(os.environ.get("GTFS_DIR", "")) if os.environ.get("GTFS_DIR") else None
+OSM_ROUTES_DIR = Path(os.environ.get("OSM_ROUTES_DIR", "")) if os.environ.get("OSM_ROUTES_DIR") else None
+# Fallback to student's OSM routes if env var not set
+if OSM_ROUTES_DIR is None or not OSM_ROUTES_DIR.exists():
+    _fallback = Path("4_Route_Matching/osm_routes")
+    if _fallback.exists():
+        OSM_ROUTES_DIR = _fallback
 GPS_CKPT = Path("checkpoints/gps_linked.parquet")
 
 # =====================================================================
@@ -395,6 +402,143 @@ def student_percentile_map(gps: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def student_route_features(
+    gps: pd.DataFrame, osm_routes_dir: Path, search_radius_m: int = 20,
+) -> pd.DataFrame:
+    """Student's route matching logic from generate_route_match_features.py.
+
+    Per trip, per mode: BallTree query at search_radius_m, count GPS points
+    near each route, take the best-matching route's percentage.
+    Returns NaN when no route matches (not 0.0).
+    """
+    import geopandas as gpd
+    from shapely.geometry import LineString, MultiLineString
+    from tqdm import tqdm
+
+    MODES = {
+        "bus": osm_routes_dir / "bus_routes.parquet",
+        "tram": osm_routes_dir / "tram_routes.parquet",
+        "train": osm_routes_dir / "train_routes.parquet",
+        "subway": osm_routes_dir / "subway_routes.parquet",
+    }
+    # Fallback to modedetect naming if student naming not found
+    for mode, path in list(MODES.items()):
+        if not path.exists():
+            alt = osm_routes_dir / f"{mode}.parquet"
+            if alt.exists():
+                MODES[mode] = alt
+
+    # Build BallTrees (with densification, same as student)
+    balltrees = {}
+    route_arrs = {}
+    for mode, pq_path in MODES.items():
+        if not pq_path.exists():
+            print(f"    WARNING: {pq_path} not found, skipping {mode}")
+            continue
+        gdf = gpd.read_parquet(pq_path)
+
+        # Densify at 10m spacing (same as student)
+        gdf_metric = gdf.to_crs(3857)
+        def _densify_geom(geom, spacing=10.0):
+            if geom.is_empty:
+                return geom
+            if isinstance(geom, LineString):
+                length = geom.length
+                if length == 0:
+                    return geom
+                n_seg = max(1, int(np.ceil(length / spacing)))
+                dists = np.linspace(0, length, n_seg + 1)
+                return LineString([geom.interpolate(d) for d in dists])
+            if isinstance(geom, MultiLineString):
+                parts = []
+                for part in geom.geoms:
+                    length = part.length
+                    if length == 0:
+                        parts.append(part)
+                        continue
+                    n_seg = max(1, int(np.ceil(length / spacing)))
+                    dists = np.linspace(0, length, n_seg + 1)
+                    parts.append(LineString([part.interpolate(d) for d in dists]))
+                return MultiLineString(parts)
+            return geom
+        gdf_metric["geometry"] = gdf_metric["geometry"].apply(_densify_geom)
+        gdf["geometry"] = gdf_metric["geometry"].to_crs(gdf.crs)
+
+        # Build route_geom_arr (geometry, id) pairs — student's format
+        route_geom = list(zip(gdf["geometry"], gdf["id"] if "id" in gdf.columns else range(len(gdf))))
+        route_geom_arr = np.array(route_geom, dtype=object)
+        route_arrs[mode] = route_geom_arr
+
+        # Build BallTree — same as student's generate_balltree_obj
+        rows_list = []
+        for i, (geom, _rid) in enumerate(route_geom_arr):
+            if isinstance(geom, LineString):
+                for x, y in geom.coords:
+                    rows_list.append((y, x, i))
+            elif isinstance(geom, MultiLineString):
+                for line in geom.geoms:
+                    for x, y in line.coords:
+                        rows_list.append((y, x, i))
+        if not rows_list:
+            continue
+        arr = np.array(rows_list)
+        coords_rad = np.radians(arr[:, :2].astype(float))
+        bt = BallTree(coords_rad, metric="haversine")
+        route_idx = arr[:, 2].astype(int)
+        balltrees[mode] = {"balltree": bt, "route_idx": route_idx}
+        print(f"    {mode}: {len(gdf)} routes, {len(arr)} BallTree points")
+
+    # Per-trip feature extraction (student's _return_top_percentage logic)
+    EARTH_R = 6_371_000.0
+    rad = search_radius_m / EARTH_R
+
+    trip_keys = gps["KEY"].unique()
+    result_rows = []
+
+    for trip_key in tqdm(trip_keys, desc="Student route features"):
+        df_trip = gps[gps["KEY"] == trip_key]
+        gps_deg = df_trip[["LATITUDE", "LONGITUDE"]].to_numpy(dtype="float64")
+        gps_rad = np.radians(gps_deg)
+        total_pts = len(gps_rad)
+
+        row = {"TRIP_KEY": trip_key}
+        for mode in ("bus", "tram", "train", "subway"):
+            col = f"{mode}_match_pct"
+            if mode not in balltrees:
+                row[col] = np.nan
+                continue
+
+            bt = balltrees[mode]["balltree"]
+            ridx = balltrees[mode]["route_idx"]
+
+            ind = bt.query_radius(gps_rad, r=rad)
+            non_empty = [i for i in range(len(ind)) if len(ind[i]) > 0]
+
+            if not non_empty:
+                row[col] = np.nan
+                continue
+
+            # Student's logic: unique route indices per GPS point, flatten, count
+            route_indices_per_point = []
+            for i in non_empty:
+                route_indices_per_point.append(np.unique(ridx[ind[i]]))
+
+            flat_indices = np.concatenate(route_indices_per_point)
+            # Map to route IDs via route_geom_arr
+            rga = route_arrs[mode]
+            route_ids = rga[flat_indices, 1]
+
+            unique_ids, counts = np.unique(route_ids, return_counts=True)
+            percentages = counts / total_pts
+
+            # Max percentage, rounded to 3 decimals (student rounds to 3)
+            row[col] = float(np.round(np.max(percentages), 3))
+
+        result_rows.append(row)
+
+    return pd.DataFrame(result_rows)
+
+
 # =====================================================================
 # MODEDETECT CODE PATH
 # =====================================================================
@@ -616,6 +760,55 @@ def main():
         compare_features(student_stops, md_stops, stop_mapping, "STOP FEATURES")
     else:
         print("\n  Skipping stop features (GTFS_DIR not set or not found)")
+
+    # ── Compare route features ──
+    if OSM_ROUTES_DIR and OSM_ROUTES_DIR.exists():
+        print("\n" + "=" * 60)
+        print("ROUTE FEATURES (same OSM data, two code paths)")
+        print("=" * 60)
+        from modedetect.features.routes import (
+            build_route_balltree, compute_route_features, TRANSIT_MODES,
+        )
+        from modedetect.config import ModeDetectConfig as _MC2
+
+        # Student path
+        t0 = time.time()
+        print("  Student route features...")
+        student_routes = student_route_features(student_gps, OSM_ROUTES_DIR, search_radius_m=20)
+        print(f"    Done in {time.time() - t0:.1f}s, shape: {student_routes.shape}")
+
+        # Modedetect path — build BallTrees and compute
+        t0 = time.time()
+        print("  Modedetect route features...")
+        route_cfg = _MC2(
+            col_latitude="LATITUDE", col_longitude="LONGITUDE",
+            col_timestamp="timestamp", col_trip_key="KEY",
+            col_speed_kmh="SPEED", col_main_mode="Main_Mode",
+            route_search_radius_m=20, route_densify_spacing_m=10,
+        )
+        route_balltrees = {}
+        for mode in TRANSIT_MODES:
+            # Try student naming first, then modedetect naming
+            pq = OSM_ROUTES_DIR / f"{mode}_routes.parquet"
+            if not pq.exists():
+                pq = OSM_ROUTES_DIR / f"{mode}.parquet"
+            if pq.exists():
+                route_balltrees[mode] = build_route_balltree(pq, densify_spacing_m=10)
+                print(f"    Loaded {mode} BallTree from {pq.name}")
+        md_routes = compute_route_features(md_gps, route_balltrees, route_cfg)
+        md_routes = md_routes.rename(columns={"trip_key": "TRIP_KEY"})
+        print(f"    Done in {time.time() - t0:.1f}s, shape: {md_routes.shape}")
+
+        # Compare
+        route_mapping = {
+            "bus_match_pct": "bus_match_pct",
+            "tram_match_pct": "tram_match_pct",
+            "train_match_pct": "train_match_pct",
+            "subway_match_pct": "subway_match_pct",
+        }
+        compare_features(student_routes, md_routes, route_mapping, "ROUTE FEATURES")
+    else:
+        print("\n  Skipping route features (OSM_ROUTES_DIR not set or not found)")
 
     # ── Point-level spot check: compare a few trips' raw motion values ──
     print(f"\n{'=' * 60}")
