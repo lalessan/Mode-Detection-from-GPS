@@ -263,7 +263,7 @@ def parse_google_timeline(json_path: str, start: str = None, end: str = None,
 
 
 def fix_gps_spikes(df: pd.DataFrame,
-                   detour_ratio: float = 3.0,
+                   detour_ratio: float = 2.5,
                    min_detour_m: float = 50.0) -> pd.DataFrame:
     """Fix GPS spike points by replacing their coordinates with interpolated positions.
 
@@ -316,7 +316,11 @@ def fix_gps_spikes(df: pd.DataFrame,
 
                 detour = d_ab + d_bc - d_ac
 
-                if detour > min_detour_m and d_ac > 0 and (d_ab + d_bc) / d_ac > detour_ratio:
+                # Spike if: large detour AND either neighbors are ~same point
+                # (d_ac ≈ 0, perfect bounce) or path ratio exceeds threshold
+                is_spike = (detour > min_detour_m and
+                            (d_ac < 1.0 or (d_ab + d_bc) / d_ac > detour_ratio))
+                if is_spike:
                     # Replace with interpolated position (weighted by time)
                     dt_before = max((ts[i].astype("int64") - ts[i-1].astype("int64")) / 1e9, 1e-3)
                     dt_after = max((ts[i+1].astype("int64") - ts[i].astype("int64")) / 1e9, 1e-3)
