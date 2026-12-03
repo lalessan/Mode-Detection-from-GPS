@@ -262,6 +262,89 @@ def parse_google_timeline(json_path: str, start: str = None, end: str = None,
     return df
 
 
+def remove_gps_spikes(df: pd.DataFrame,
+                      speed_threshold_kmh: float = 150.0,
+                      median_window: int = 5,
+                      median_threshold_m: float = 500.0,
+                      max_passes: int = 3) -> pd.DataFrame:
+    """Remove GPS spike points using two complementary filters.
+
+    Filter 1 — Speed spike: A point is a spike if the speed TO it AND FROM it
+    both exceed speed_threshold_kmh. Real movement has high speed in one
+    direction only; a spike jumps away and snaps back.
+
+    Filter 2 — Median filter: For each point, compare its position to the
+    median of a window of neighboring points. If the distance exceeds
+    median_threshold_m, it's an outlier.
+
+    Runs iteratively (up to max_passes) since removing one spike can reveal
+    another.
+
+    Parameters
+    ----------
+    df : GPS DataFrame with latitude, longitude, timestamp columns (sorted).
+    speed_threshold_kmh : Both speed_in and speed_out must exceed this.
+    median_window : Window size for median filter (odd number recommended).
+    median_threshold_m : Distance from median position to flag as spike.
+    max_passes : Maximum iteration passes.
+
+    Returns
+    -------
+    DataFrame with spike points removed.
+    """
+    from modedetect._geo import haversine_m as _hav
+
+    df = df.sort_values("timestamp").reset_index(drop=True)
+    total_removed = 0
+
+    for pass_i in range(max_passes):
+        n_before = len(df)
+        if n_before < 3:
+            break
+
+        lats = df["latitude"].values
+        lons = df["longitude"].values
+        ts = df["timestamp"].values
+        dt = np.diff(ts.astype("int64") / 1e9)  # seconds
+
+        is_spike = np.zeros(n_before, dtype=bool)
+
+        # Filter 1: Speed spike (high speed in AND out)
+        dists = _hav(lats[:-1], lons[:-1], lats[1:], lons[1:])
+        with np.errstate(divide="ignore", invalid="ignore"):
+            speeds_kmh = np.where(dt > 0, dists / dt * 3.6, 0)
+
+        for i in range(1, n_before - 1):
+            speed_in = speeds_kmh[i - 1]   # speed from point i-1 to i
+            speed_out = speeds_kmh[i]       # speed from point i to i+1
+            if speed_in > speed_threshold_kmh and speed_out > speed_threshold_kmh:
+                is_spike[i] = True
+
+        # Filter 2: Median filter
+        half_w = median_window // 2
+        for i in range(n_before):
+            lo = max(0, i - half_w)
+            hi = min(n_before, i + half_w + 1)
+            med_lat = np.median(lats[lo:hi])
+            med_lon = np.median(lons[lo:hi])
+            dist_to_median = _hav(lats[i], lons[i], med_lat, med_lon)
+            if dist_to_median > median_threshold_m:
+                is_spike[i] = True
+
+        n_removed = is_spike.sum()
+        if n_removed == 0:
+            break
+
+        df = df[~is_spike].reset_index(drop=True)
+        total_removed += n_removed
+
+    if total_removed > 0:
+        logger.info("GPS spike removal: removed %d points in %d pass(es) (%d remaining)",
+                    total_removed, pass_i + 1, len(df))
+
+    return df
+
+
 def segment_trips_by_infostop(df: pd.DataFrame,
                                r1: float = 30.0,
                                min_staying_time: float = 300.0,
@@ -618,6 +701,9 @@ def main():
         if len(gps) == 0:
             print("No GPS data after filtering.")
             return
+
+        # Remove GPS spikes before infostop (jump-and-return artifacts)
+        gps = remove_gps_spikes(gps)
 
         gps = segment_trips_by_infostop(gps)
         if gps["trip_key"].nunique() == 0:
