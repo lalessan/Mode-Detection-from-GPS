@@ -555,9 +555,10 @@ def filter_unreliable_trips(df: pd.DataFrame,
         lons = trip["longitude"].values
         ts = trip["timestamp"].values
 
-        # Consecutive distances and speeds
+        # Consecutive distances and speeds (min 1s dt to avoid div-by-near-zero)
         dists = _hav(lats[:-1], lons[:-1], lats[1:], lons[1:])
         dt = np.diff(ts.astype("int64") / 1e9)  # seconds
+        dt_safe = np.maximum(dt, 1.0)
 
         # Max jump distance
         if dists.max() > max_jump_m:
@@ -565,10 +566,11 @@ def filter_unreliable_trips(df: pd.DataFrame,
             reasons["max_jump"] += 1
             continue
 
-        # Max speed
-        with np.errstate(divide="ignore", invalid="ignore"):
-            speeds_kmh = np.where(dt > 0, dists / dt * 3.6, 0)
-        if speeds_kmh.max() > max_speed_kmh:
+        # Max speed (ignore segments with tiny dt — noise, not real movement)
+        speeds_kmh = dists / dt_safe * 3.6
+        # Only check speeds where dt >= 5s (sub-5s intervals are GPS noise)
+        reliable = dt >= 5.0
+        if reliable.any() and speeds_kmh[reliable].max() > max_speed_kmh:
             bad_keys.add(tk)
             reasons["max_speed"] += 1
             continue
