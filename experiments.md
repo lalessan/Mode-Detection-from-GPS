@@ -410,6 +410,34 @@ Affected 2903 segment×mode combinations (many segments constrained for multiple
 
 ---
 
+## GT-Run 7: New model with SNCF Transilien/RER feed + metro 750m radius
+
+**Model change**: Retrained on Paris with str GTFS feed (RER/Transilien) added + metro stop radius 250m→750m. This is the model from Run 2026-12-03a (macro F1 0.84, SUBWAY F1 0.71). No post-processing Rule 0.
+
+| Metric | GT-Run 5 (old, no Rule 0) | GT-Run 6 (old + Rule 0) | GT-Run 7 (new model) |
+|--------|--------------------------|------------------------|---------------------|
+| Overall agreement | 44.9% | 47.5% | **47.2%** |
+| Verifiable only | **59.2%** | 54.8% | 52.3% |
+| Verifiable coverage | 893 (76%) | 1021 (87%) | **1061 (90%)** |
+| SUBWAY predictions | 82 | 53 | 77 |
+| TRAIN predictions | 206 | 110 | **45** (−78%) |
+| BUS predictions | 20 | 38 | 13 |
+| IN_VEHICLE match | 60.6% | 64.2% | **69.5%** |
+| ON_FOOT match | 61.8% | 48.6% | 51.1% |
+| ON_BICYCLE match | 47.7% | 35.4% | 20.8% |
+
+**Key observations:**
+- **TRAIN predictions collapsed 206→45** (−78%): The str feed taught the model what real rail looks like, drastically reducing false TRAIN in Copenhagen. Biggest single improvement.
+- **IN_VEHICLE match at 69.5%**: Best across all runs. More car trips correctly identified.
+- **Verifiable coverage highest at 90%**: Fewer unverifiable TRAIN/SUBWAY predictions.
+- **ON_BICYCLE match degraded to 20.8%**: 93/212 bike trips predicted as CAR (44%). The model's improved CAR detection (trained on Paris) over-classifies Copenhagen cycling. This is the dominant error source.
+- **ON_FOOT→CAR**: 288/870 (33%) walking trips predicted as CAR. Same Paris→Copenhagen transfer issue.
+- **No post-processing Rule 0** in this run — the model itself is more conservative about rail predictions without needing hard constraints.
+
+**Verdict:** Mixed. TRAIN over-prediction solved, IN_VEHICLE match best ever. But ON_BICYCLE matching much worse — the Paris→Copenhagen cycling gap is now the main bottleneck, not rail classification.
+
+---
+
 ## Key findings
 
 1. **GPS quality filter is essential**: Google Timeline has cell tower bouncing (jumps of 6–13km), sparse sampling (~60s), and teleportation artefacts. Removed 287/1500 trips (19%).
