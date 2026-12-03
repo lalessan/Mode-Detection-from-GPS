@@ -36,6 +36,12 @@ def main():
     # ── Load model ──
     print(f"Loading model from {args.model}...")
     model = ModeDetector.load(args.model)
+    # Override column names to match Google Timeline GPS format
+    model.config.col_latitude = "latitude"
+    model.config.col_longitude = "longitude"
+    model.config.col_timestamp = "timestamp"
+    model.config.col_trip_key = "trip_key"
+    model.config.col_speed_kmh = None  # compute from coords
     classes = list(model._encoder.classes_)
     feature_list = model._feature_list
     print(f"  Classes: {classes}")
