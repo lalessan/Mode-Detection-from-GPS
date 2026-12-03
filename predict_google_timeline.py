@@ -287,9 +287,11 @@ def fix_gps_spikes(df: pd.DataFrame,
     """
     from modedetect._geo import haversine_m as _hav
 
+    total_fixed = 0
     results = []
     for tk, grp in df.groupby("trip_key"):
-        grp = grp.sort_values("timestamp").reset_index(drop=True)
+        grp = grp.sort_values("timestamp")
+        orig_idx = grp.index
         n = len(grp)
         if n < 4:
             results.append(grp)
@@ -334,19 +336,16 @@ def fix_gps_spikes(df: pd.DataFrame,
 
             if n_fixed == 0:
                 break
+            total_fixed += n_fixed
 
         grp = grp.copy()
         grp["latitude"] = lats
         grp["longitude"] = lons
         results.append(grp)
 
-    result = pd.concat(results, ignore_index=True)
-    n_total = len(df)
-    # Count how many points were moved
-    moved = (df["latitude"].values != result["latitude"].values) | \
-            (df["longitude"].values != result["longitude"].values)
-    logger.info("GPS spike fix: %d/%d points interpolated (%.1f%%)",
-                moved.sum(), n_total, 100 * moved.sum() / n_total)
+    result = pd.concat(results)
+    logger.info("GPS spike fix: %d/%d points interpolated (%.2f%%)",
+                total_fixed, len(df), 100 * total_fixed / len(df))
     return result
 
 
