@@ -1079,6 +1079,22 @@ def _generate_maps(gps: pd.DataFrame, seg_preds: pd.DataFrame,
         top = mode_trips.nlargest(min(10, len(mode_trips)), "mean_confidence")
         selected.append((f"top_{mode}", top["trip_key"].values))
 
+    # Error cases: Google says X but we predict Y
+    error_cases = [
+        ("err_bike_as_car", "ON_BICYCLE", "CAR"),
+        ("err_foot_as_car", "ON_FOOT", "CAR"),
+        ("err_bike_as_walking", "ON_BICYCLE", "WALKING"),
+        ("err_foot_as_subway", "ON_FOOT", "SUBWAY"),
+    ]
+    for group_name, google_act, our_pred in error_cases:
+        err = labeled[
+            (labeled["google_activity_raw"] == google_act) &
+            (labeled["dominant_predicted"] == our_pred)
+        ]
+        if len(err) > 0:
+            sample = err.sample(n=min(15, len(err)), random_state=42)
+            selected.append((group_name, sample["trip_key"].values))
+
     # Multi-modal trips
     multi_labeled = labeled[labeled["n_segments"] > 1]
     if len(multi_labeled) > 0:
