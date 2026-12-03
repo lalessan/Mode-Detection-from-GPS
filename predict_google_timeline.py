@@ -265,7 +265,7 @@ def parse_google_timeline(json_path: str, start: str = None, end: str = None,
 def remove_gps_spikes(df: pd.DataFrame,
                       speed_threshold_kmh: float = 300.0,
                       median_window: int = 5,
-                      median_threshold_m: float = 1000.0,
+                      median_threshold_m: float | None = 500.0,
                       max_gap_s: float = 300.0,
                       max_passes: int = 3) -> pd.DataFrame:
     """Remove GPS spike points using two complementary filters.
@@ -716,14 +716,23 @@ def main():
             print("No GPS data after filtering.")
             return
 
-        # Remove GPS spikes before infostop (jump-and-return artifacts)
-        # Only speed spike filter; median filter too aggressive on raw stream
-        gps = remove_gps_spikes(gps, median_threshold_m=None)
-
         gps = segment_trips_by_infostop(gps)
         if gps["trip_key"].nunique() == 0:
             print("No valid trips found.")
             return
+
+        # Remove GPS spikes per trip (jump-and-return artifacts)
+        n_before_spike = len(gps)
+        cleaned = []
+        for tk, trip_df in gps.groupby("trip_key", sort=False):
+            trip_cleaned = remove_gps_spikes(trip_df)
+            trip_cleaned["trip_key"] = tk
+            cleaned.append(trip_cleaned)
+        gps = pd.concat(cleaned, ignore_index=True)
+        n_spike_removed = n_before_spike - len(gps)
+        if n_spike_removed > 0:
+            logger.info("Per-trip spike removal: removed %d points across %d trips",
+                        n_spike_removed, gps["trip_key"].nunique())
 
         # Quality filter: remove unreliable trips
         gps = filter_unreliable_trips(gps)
