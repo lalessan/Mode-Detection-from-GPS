@@ -716,6 +716,20 @@ def main():
         # Fix GPS spikes by interpolating their coordinates (preserves point count)
         gps = fix_gps_spikes(gps)
 
+        # Re-check for stationary trips: spike fix may shrink trips below 150m
+        from modedetect._geo import haversine_m as _hav_check
+        n_before_recheck = gps["trip_key"].nunique()
+        for tk, grp in gps.groupby("trip_key"):
+            lat_mean, lon_mean = grp["latitude"].mean(), grp["longitude"].mean()
+            dists = _hav_check(grp["latitude"].values, grp["longitude"].values,
+                               np.full(len(grp), lat_mean), np.full(len(grp), lon_mean))
+            if dists.max() < 150.0:
+                gps = gps[gps["trip_key"] != tk]
+        n_stationary = n_before_recheck - gps["trip_key"].nunique()
+        if n_stationary > 0:
+            logger.info("Dropped %d newly-stationary trips after spike fix (max_range < 150m)",
+                        n_stationary)
+
         # Quality filter: remove unreliable trips
         gps = filter_unreliable_trips(gps)
         if gps["trip_key"].nunique() == 0:
