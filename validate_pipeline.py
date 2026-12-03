@@ -1338,8 +1338,19 @@ def main():
     # ── Step 1: Load and process original features ──
     df_stats, df_pct, df_stops_1000m, df_routes, trip_key_col, mode_col = load_original_features()
 
-    # ── Step 1b: Generate 250m stop features (for hybrid model) ──
+    # ── Step 2: Load raw GPS (with checkpoint) ──
     gps_ckpt = CHECKPOINT_DIR / "gps_linked.parquet"
+    if gps_ckpt.exists():
+        print(f"\n  Loading GPS from checkpoint: {gps_ckpt}")
+        gps_df = pd.read_parquet(gps_ckpt)
+        trips_df = pd.read_csv(TRIPS_PATH)
+        print(f"  GPS: {gps_df.shape}, Trips: {trips_df.shape}")
+    else:
+        gps_df, trips_df = load_raw_gps()
+        print(f"  Saving GPS checkpoint to {gps_ckpt}...")
+        gps_df.to_parquet(gps_ckpt, index=False)
+
+    # ── Step 1b: Generate 250m stop features (for hybrid model) ──
     stop_250m_ckpt = CHECKPOINT_DIR / "fit_steps" / "03_stop_features_250m.parquet"
     stop_250m_points_ckpt = CHECKPOINT_DIR / "fit_steps" / "03_stop_points_250m.npz"
 
@@ -1351,7 +1362,11 @@ def main():
         from modedetect.config import ModeDetectConfig as _MC
         from modedetect.features.stops import build_stop_balltree, compute_stop_features, load_gtfs_stops
 
-        _gps = pd.read_parquet(CHECKPOINT_DIR / "fit_steps" / "01_gps_motion.parquet")
+        # Use fit checkpoint if available, otherwise fall back to gps_linked
+        _gps_path = CHECKPOINT_DIR / "fit_steps" / "01_gps_motion.parquet"
+        if not _gps_path.exists():
+            _gps_path = gps_ckpt
+        _gps = pd.read_parquet(_gps_path)
         _stops = load_gtfs_stops(GTFS_DIR)
         _tree, _stops_df = build_stop_balltree(_stops)
         _cfg = _MC(
@@ -1376,17 +1391,6 @@ def main():
         df_stats, df_pct, df_stops_250m, df_stops_1000m, df_routes, trip_key_col, mode_col,
     )
     orig_clf, orig_le, X_test, y_test, y_pred, feature_cols = train_original_model(merged_orig, trip_key_col, mode_col)
-
-    # ── Step 2: Load raw GPS (with checkpoint) ──
-    if gps_ckpt.exists():
-        print(f"\n  Loading GPS from checkpoint: {gps_ckpt}")
-        gps_df = pd.read_parquet(gps_ckpt)
-        trips_df = pd.read_csv(TRIPS_PATH)
-        print(f"  GPS: {gps_df.shape}, Trips: {trips_df.shape}")
-    else:
-        gps_df, trips_df = load_raw_gps()
-        print(f"  Saving GPS checkpoint to {gps_ckpt}...")
-        gps_df.to_parquet(gps_ckpt, index=False)
 
     # ── Step 3: Run modedetect (with checkpoint) ──
     model_ckpt = CHECKPOINT_DIR / "modedetect_model.zip"
