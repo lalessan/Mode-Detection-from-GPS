@@ -438,6 +438,44 @@ Affected 2903 segment×mode combinations (many segments constrained for multiple
 
 ---
 
+## GT-Run 8: GPS spike fix (detour-based coordinate interpolation)
+
+**Change**: Added `fix_gps_spikes()` pre-processing step after infostop, before quality filter. Detects spikes using detour metric: point B is a spike if `dist(A,B) + dist(B,C) > 3 × dist(A,C)` and detour > 50m. Instead of removing points (which creates time gaps that break the quality filter), replaces spike coordinates with time-weighted interpolation of neighbors.
+
+**Motivation**: ON_FOOT→CAR and ON_BICYCLE→CAR misclassifications driven by GPS spikes inflating SPEED_MAX. Example: trip_3500 is a 20min walk (avg 3.8 km/h) but SPEED_MAX=34.6 km/h from one displaced point → model predicts CAR (0.96). Previous attempts to remove spike points all failed (destroyed trips or created new speed artifacts).
+
+**Previous spike detection (speed-ratio method)**: Required both speed_in AND speed_out > 5× local median. Only caught extreme spikes (20,000+ km/h from sub-second timestamps) — these were all in trips removed by quality filter anyway. Missed moderate walking spikes (30–40 km/h) where displacement is asymmetric.
+
+**Result** (same model as GT-Run 7):
+
+- 2058 points interpolated in 791/1500 trips (4.5%)
+- Quality filter: 159 removed (vs 156 before — similar)
+- Model speed filter: 72 points removed (vs 155 before — spike fix handles most)
+
+| Metric | GT-Run 7 (no spike fix) | GT-Run 8 (spike fix) | Delta |
+|--------|------------------------|---------------------|-------|
+| Overall agreement | 45.8% | **48.4%** | **+2.6pp** |
+| Verifiable only | 51.4% | **54.7%** | **+3.3pp** |
+| Both confident (≥0.7/≥70) | 50.5% | **54.6%** | **+4.1pp** |
+| ON_FOOT match | 46.3% | **48.7%** | **+2.4pp** |
+| ON_BICYCLE match | 36.2% | **40.7%** | **+4.5pp** |
+| IN_VEHICLE match | 63.5% | **63.8%** | +0.3pp |
+| ON_FOOT→CAR | 279 | **231** | **−48 trips** |
+| ON_BICYCLE→CAR | 98 | **83** | **−15 trips** |
+| CAR predictions | 446 | **381** | −65 (less over-prediction) |
+| WALKING predictions | 443 | **464** | +21 |
+| BIKE predictions | 88 | **99** | +11 |
+
+**Key observations:**
+- **CAR over-prediction dropped by 65 trips** — directly attributable to spike fix reducing inflated speed features.
+- **ON_BICYCLE improved most** (+4.5pp): bike trips had the same GPS displacement problem as walking.
+- **Model speed filter halved** (155→72 removals): spike fix pre-handles what the model's iterative filter used to catch.
+- **No trips lost**: Interpolation preserves point count and timestamps, unlike removal approaches.
+
+**Verdict:** Clear improvement across all metrics. Detour-based spike detection is effective where speed-ratio detection failed. Combined with GT-Run 7 model, overall agreement now 48.4% (up from 45.8% baseline).
+
+---
+
 ## Key findings
 
 1. **GPS quality filter is essential**: Google Timeline has cell tower bouncing (jumps of 6–13km), sparse sampling (~60s), and teleportation artefacts. Removed 287/1500 trips (19%).
@@ -448,13 +486,14 @@ Affected 2903 segment×mode combinations (many segments constrained for multiple
 6. **Google confidence is high** (median 96) — disagreements aren't from Google uncertainty.
 7. **ON_BICYCLE weakest** (35.4% match): 72/212 bike trips predicted as CAR. Likely a Paris→Copenhagen transferability gap. Worsened after endpoint constraint pushed ex-TRAIN segments to CAR.
 8. **Confidence calibration breaks after proba renormalization**: After zeroing constrained modes, renormalized confidences are inflated. High-confidence filtering lost effectiveness (69.5→56.5% at ≥0.8).
+9. **GPS spike interpolation works**: Detour-based detection (dist(A,B)+dist(B,C) >> dist(A,C)) catches moderate spikes that speed-ratio methods miss. Interpolating coordinates instead of removing points avoids creating new artifacts. ON_FOOT→CAR dropped by 48 trips, ON_BICYCLE→CAR by 15.
 
 ---
 
 ## Open issues
 
-1. **ON_BICYCLE → CAR confusion**: 72/212 bike trips predicted CAR (34%). Biggest source of error in verifiable trips. Paris→Copenhagen transferability gap (cycling infrastructure, speeds).
-2. **ON_FOOT → CAR misclassification**: 219/870 ON_FOOT trips predicted as CAR (25%). Worsened after endpoint constraint redirected ex-TRAIN to CAR.
+1. **ON_BICYCLE → CAR confusion**: 83/243 bike trips predicted CAR (34%). Biggest source of error in verifiable trips. Paris→Copenhagen transferability gap (cycling infrastructure, speeds).
+2. **ON_FOOT → CAR misclassification**: 231/953 ON_FOOT trips predicted as CAR (24%). Improved by spike fix but still the largest absolute error count.
 3. **Confidence calibration after renormalization**: Zeroing constrained modes inflates remaining probabilities. Need original (pre-renorm) confidence for filtering, or recalibrate.
 4. **BUS Level 4 (Paris training)**: Trip-level exact dropped from 71.2% to 27.6%. Short segments lose the discriminative stopping pattern.
 5. ~~**SUBWAY OOF F1 dropped to 0.41**~~: **RESOLVED** (Run 2026-12-03a). Adding the SNCF Transilien/RER GTFS feed fixed SUBWAY F1 to 0.71, beating the student's 0.58. Root cause was missing rail station data.
