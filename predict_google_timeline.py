@@ -262,88 +262,92 @@ def parse_google_timeline(json_path: str, start: str = None, end: str = None,
     return df
 
 
-def remove_gps_spikes(df: pd.DataFrame,
-                      speed_ratio: float = 5.0,
-                      min_speed_floor_kmh: float = 10.0,
-                      window: int = 5,
-                      max_removal_frac: float = 0.2) -> pd.DataFrame:
-    """Remove GPS spike points using relative speed anomaly detection.
+def fix_gps_spikes(df: pd.DataFrame,
+                   speed_ratio: float = 5.0,
+                   min_speed_floor_kmh: float = 10.0,
+                   window: int = 5) -> pd.DataFrame:
+    """Fix GPS spike points by replacing their coordinates with interpolated positions.
 
-    Mode-agnostic: a point is a spike if the speed TO it AND FROM it both
-    exceed `speed_ratio` times the local median speed. This adapts to the
-    trip's actual speed — works for walking (5 km/h) and driving (80 km/h)
-    without needing labels.
-
-    Example: walking trip at ~5 km/h median. A spike creates 45 km/h in AND
-    out (9x median) → removed. A car trip at 50 km/h median would need
-    250 km/h in AND out to trigger.
+    A spike is a point that jumps far away and comes back — speed_in AND speed_out
+    both exceed speed_ratio * local_median_speed. Instead of removing the point
+    (which creates time gaps), we replace its lat/lon with the midpoint of its
+    neighbors. This preserves point count and timestamps.
 
     Parameters
     ----------
     df : GPS DataFrame with latitude, longitude, timestamp columns.
-    speed_ratio : A point is a spike if speed_in AND speed_out both exceed
-        local_median_speed * speed_ratio. Default 5.0.
+    speed_ratio : Spike threshold as multiple of local median speed.
     min_speed_floor_kmh : Minimum threshold to avoid false positives when
-        nearly stationary. Default 10 km/h.
+        nearly stationary.
     window : Window size for computing local median speed.
-    max_removal_frac : Never remove more than this fraction of points (safety).
 
     Returns
     -------
-    DataFrame with spike points removed.
+    DataFrame with spike coordinates replaced (same length as input).
     """
     from modedetect._geo import haversine_m as _hav
 
-    df = df.sort_values("timestamp").reset_index(drop=True)
-    n = len(df)
-    if n < 4:
-        return df
-
-    lats = df["latitude"].values
-    lons = df["longitude"].values
-    ts = df["timestamp"].values
-    dt = np.diff(ts.astype("int64") / 1e9)
-
-    dists = _hav(lats[:-1], lons[:-1], lats[1:], lons[1:])
-    with np.errstate(divide="ignore", invalid="ignore"):
-        speeds = np.where(dt > 0, dists / dt * 3.6, 0)  # km/h
-
-    is_spike = np.zeros(n, dtype=bool)
-    half_w = window // 2
-
-    for i in range(1, n - 1):
-        speed_in = speeds[i - 1]
-        speed_out = speeds[i]
-
-        # Local median speed (excluding point i itself)
-        lo = max(0, i - half_w)
-        hi = min(len(speeds), i + half_w)
-        # Exclude the two speeds involving point i (i-1 and i)
-        local_speeds = np.concatenate([speeds[lo:i-1], speeds[i+1:hi]])
-        if len(local_speeds) == 0:
+    results = []
+    for tk, grp in df.groupby("trip_key"):
+        grp = grp.sort_values("timestamp").reset_index(drop=True)
+        n = len(grp)
+        if n < 4:
+            results.append(grp)
             continue
-        local_median = np.median(local_speeds)
 
-        threshold = max(local_median * speed_ratio, min_speed_floor_kmh)
+        lats = grp["latitude"].values.copy()
+        lons = grp["longitude"].values.copy()
+        ts = grp["timestamp"].values
+        dt = np.diff(ts.astype("int64") / 1e9)
 
-        if speed_in > threshold and speed_out > threshold:
-            is_spike[i] = True
+        # Iterate: fixing one spike may reveal another
+        for _iteration in range(3):
+            dists = _hav(lats[:-1], lons[:-1], lats[1:], lons[1:])
+            with np.errstate(divide="ignore", invalid="ignore"):
+                speeds = np.where(dt > 0, dists / dt * 3.6, 0)  # km/h
 
-    # Safety: don't remove too many points
-    max_remove = int(n * max_removal_frac)
-    if is_spike.sum() > max_remove:
-        # Only remove the worst offenders
-        spike_indices = np.where(is_spike)[0]
-        # Score by max(speed_in, speed_out)
-        scores = np.array([max(speeds[i-1], speeds[i]) for i in spike_indices])
-        keep_mask = np.argsort(scores)[:len(scores) - max_remove]
-        is_spike[spike_indices[keep_mask]] = False
+            n_fixed = 0
+            half_w = window // 2
 
-    n_removed = is_spike.sum()
-    if n_removed > 0:
-        df = df[~is_spike].reset_index(drop=True)
+            for i in range(1, n - 1):
+                speed_in = speeds[i - 1]
+                speed_out = speeds[i]
 
-    return df
+                # Local median speed (excluding speeds involving point i)
+                lo = max(0, i - half_w)
+                hi = min(len(speeds), i + half_w)
+                local_speeds = np.concatenate([speeds[lo:i-1], speeds[i+1:hi]])
+                if len(local_speeds) == 0:
+                    continue
+                local_median = np.median(local_speeds)
+
+                threshold = max(local_median * speed_ratio, min_speed_floor_kmh)
+
+                if speed_in > threshold and speed_out > threshold:
+                    # Replace with interpolated position (weighted by time)
+                    dt_before = max((ts[i].astype("int64") - ts[i-1].astype("int64")) / 1e9, 1e-3)
+                    dt_after = max((ts[i+1].astype("int64") - ts[i].astype("int64")) / 1e9, 1e-3)
+                    w = dt_before / (dt_before + dt_after)
+                    lats[i] = lats[i-1] + w * (lats[i+1] - lats[i-1])
+                    lons[i] = lons[i-1] + w * (lons[i+1] - lons[i-1])
+                    n_fixed += 1
+
+            if n_fixed == 0:
+                break
+
+        grp = grp.copy()
+        grp["latitude"] = lats
+        grp["longitude"] = lons
+        results.append(grp)
+
+    result = pd.concat(results, ignore_index=True)
+    n_total = len(df)
+    # Count how many points were moved
+    moved = (df["latitude"].values != result["latitude"].values) | \
+            (df["longitude"].values != result["longitude"].values)
+    logger.info("GPS spike fix: %d/%d points interpolated (%.1f%%)",
+                moved.sum(), n_total, 100 * moved.sum() / n_total)
+    return result
 
 
 def segment_trips_by_infostop(df: pd.DataFrame,
@@ -710,10 +714,8 @@ def main():
             print("No valid trips found.")
             return
 
-        # Note: GPS spike removal was tested but removing points breaks the
-        # quality filter (creates new high-speed gaps between non-adjacent points).
-        # Spikes are better handled by modedetect's iterative speed filter
-        # during feature computation (robust to outliers without removing points).
+        # Fix GPS spikes by interpolating their coordinates (preserves point count)
+        gps = fix_gps_spikes(gps)
 
         # Quality filter: remove unreliable trips
         gps = filter_unreliable_trips(gps)
