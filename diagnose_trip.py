@@ -5,7 +5,7 @@ and shows which features drove the classification decision using XGBoost's
 built-in feature contributions (SHAP-like tree path decomposition).
 
 Usage:
-    python diagnose_trip.py trip_1095
+    python diagnose_trip.py trip_1095 --city copenhagen
     python diagnose_trip.py trip_1095 --ckpt checkpoints_timeline_copenhagen
     python diagnose_trip.py trip_1095 --model models/netmob25_modedetect.zip
 """
@@ -17,31 +17,54 @@ import numpy as np
 import pandas as pd
 
 from modedetect.detector import ModeDetector
+from modedetect.config import ModeDetectConfig
 
 
 def main():
     parser = argparse.ArgumentParser(description="Diagnose a trip prediction")
     parser.add_argument("trip_key", help="Trip key to investigate (e.g. trip_1095)")
-    parser.add_argument("--ckpt", default="checkpoints_timeline_copenhagen",
-                        help="Checkpoint directory")
+    parser.add_argument("--ckpt", default=None,
+                        help="Checkpoint directory (default: checkpoints_timeline_<city>)")
+    parser.add_argument("--city", default="copenhagen",
+                        help="City name (for auto-detecting data paths)")
     parser.add_argument("--model", default="models/netmob25_modedetect.zip",
                         help="Trained model path")
     parser.add_argument("--top", type=int, default=15,
                         help="Number of top contributing features to show")
     args = parser.parse_args()
 
-    ckpt = Path(args.ckpt)
+    ckpt = Path(args.ckpt) if args.ckpt else Path(f"checkpoints_timeline_{args.city}")
+    data_dir = Path(f"data_{args.city}")
     tk = args.trip_key
 
     # ── Load model ──
     print(f"Loading model from {args.model}...")
     model = ModeDetector.load(args.model)
+
+    # Configure GTFS/OSM (same as predict_google_timeline.py)
+    gtfs_dir = data_dir / "gtfs"
+    osm_routes_dir = data_dir / "osm_routes"
+
+    if gtfs_dir.exists() and list(gtfs_dir.glob("*.zip")):
+        model.config = ModeDetectConfig(
+            **{**model.config.__dict__, "gtfs_dir": gtfs_dir}
+        )
+        print(f"  GTFS configured: {gtfs_dir}")
+
+    if osm_routes_dir.exists():
+        model.config = ModeDetectConfig(
+            **{**model.config.__dict__, "osm_routes_dir": osm_routes_dir}
+        )
+        print(f"  OSM routes configured: {osm_routes_dir}")
+
     # Override column names to match Google Timeline GPS format
     model.config.col_latitude = "latitude"
     model.config.col_longitude = "longitude"
     model.config.col_timestamp = "timestamp"
     model.config.col_trip_key = "trip_key"
     model.config.col_speed_kmh = None  # compute from coords
+    model.config.postprocess_enabled = True
+
     classes = list(model._encoder.classes_)
     feature_list = model._feature_list
     print(f"  Classes: {classes}")
@@ -59,7 +82,7 @@ def main():
             sys.exit(1)
 
         print(f"\n{'='*70}")
-        print(f"PREDICTIONS for {tk}")
+        print(f"PREDICTIONS for {tk} (from checkpoint)")
         print(f"{'='*70}")
         cols = ["trip_key", "segment", "predicted_mode", "confidence"]
         if "google_activity_raw" in trip_preds.columns:
@@ -107,12 +130,13 @@ def main():
         seg_gps = model.segmented_gps()
 
         # Get features — re-extract to access the feature matrix
-        # We need to call _extract_segmented_features to get the full feature DataFrame
         cfg = model.config
         prepared = model._prepare_predict_gps(gps_trip)
         features_df = model._extract_segmented_features(prepared, cfg)
     except Exception as e:
         print(f"  Feature extraction failed: {e}")
+        import traceback
+        traceback.print_exc()
         print("  Falling back to prediction-only analysis")
         features_df = None
 
