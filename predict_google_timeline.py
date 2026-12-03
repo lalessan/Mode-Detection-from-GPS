@@ -721,19 +721,6 @@ def main():
             print("No valid trips found.")
             return
 
-        # Remove GPS spikes per trip (jump-and-return artifacts)
-        n_before_spike = len(gps)
-        cleaned = []
-        for tk, trip_df in gps.groupby("trip_key", sort=False):
-            trip_cleaned = remove_gps_spikes(trip_df)
-            trip_cleaned["trip_key"] = tk
-            cleaned.append(trip_cleaned)
-        gps = pd.concat(cleaned, ignore_index=True)
-        n_spike_removed = n_before_spike - len(gps)
-        if n_spike_removed > 0:
-            logger.info("Per-trip spike removal: removed %d points across %d trips",
-                        n_spike_removed, gps["trip_key"].nunique())
-
         # Quality filter: remove unreliable trips
         gps = filter_unreliable_trips(gps)
         if gps["trip_key"].nunique() == 0:
