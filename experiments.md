@@ -476,6 +476,43 @@ Affected 2903 segment×mode combinations (many segments constrained for multiple
 
 ---
 
+## GT-Run 9: Spike fix (bounce handling) + lower PELT min_size
+
+**Changes** (vs GT-Run 8):
+1. **Spike fix: handle bounce patterns** — fixed bug where `d_ac = 0` (perfect bounce: point jumps away and GPS snaps back to exact same position) caused ratio = 0 instead of infinity, so obvious spikes were missed. Also lowered detour ratio threshold 3.0→2.5.
+2. **Lower PELT min_size 30→10** — Google Timeline has ~60s sampling, giving 20–40 points per trip. With `pelt_min_size=30`, PELT couldn't split trips with <60 points into segments, so multi-modal trips (e.g. car+walking) were classified as single mode.
+
+**Motivation**: Trip diagnosis showed (a) bounce patterns in trip_923 with 4 undetected spikes at d_ac=0, and (b) trip_4198 (known car+foot) couldn't be segmented with only 32 points.
+
+**Result**:
+
+| Metric | GT-Run 8 | GT-Run 9 | Delta |
+|--------|----------|----------|-------|
+| Overall agreement | 48.4% | **57.0%** | **+8.6pp** |
+| Verifiable only | 54.7% | **62.8%** | **+8.1pp** |
+| Both confident (≥0.7/≥70) | 54.6% | **64.2%** | **+9.6pp** |
+| ON_FOOT match | 48.7% | **61.1%** | **+12.4pp** |
+| ON_BICYCLE match | 40.7% | **44.0%** | **+3.3pp** (verif) |
+| IN_VEHICLE match | 63.8% | 57.3% | −6.5pp |
+| ON_FOOT→CAR | 231 | **181** | **−50 trips** |
+| ON_BICYCLE→CAR | 83 | **83** | 0 |
+| CAR predictions | 381 | **324** | −57 |
+| WALKING predictions | 464 | **586** | +122 |
+| Multi-modal trips | 197 | **524** | **+327** |
+| Segments | 1505 | **1935** | +430 |
+
+**Key observations:**
+- **Multi-modal trips tripled** (197→524): lowering pelt_min_size allowed PELT to segment sparse trips.
+- **ON_FOOT match jumped +12.4pp** (48.7→61.1%): many car+walking trips now correctly split, with walking portions classified correctly.
+- **WALKING predictions +122**: model now identifies walking segments within mixed trips.
+- **IN_VEHICLE match dropped −6.5pp** (63.8→57.3%): some short car segments after PELT splitting have too few points for reliable features.
+- **ON_FOOT→CAR down by 50**: combined effect of better spike fix and segmentation.
+- **Post-processing Rule 0 already active**: zeroed constrained modes for 3218 segments. Remaining 72 ON_FOOT→SUBWAY trips are genuinely near metro stations (<500m).
+
+**Verdict:** **CURRENT BEST.** Largest single improvement (+8.6pp overall). The pelt_min_size change had the biggest effect — enabling multi-modal segmentation for sparse GPS data.
+
+---
+
 ## Key findings
 
 1. **GPS quality filter is essential**: Google Timeline has cell tower bouncing (jumps of 6–13km), sparse sampling (~60s), and teleportation artefacts. Removed 287/1500 trips (19%).
@@ -492,9 +529,10 @@ Affected 2903 segment×mode combinations (many segments constrained for multiple
 
 ## Open issues
 
-1. **ON_BICYCLE → CAR confusion**: 83/243 bike trips predicted CAR (34%). Biggest source of error in verifiable trips. Paris→Copenhagen transferability gap (cycling infrastructure, speeds).
-2. **ON_FOOT → CAR misclassification**: 231/953 ON_FOOT trips predicted as CAR (24%). Improved by spike fix but still the largest absolute error count.
-3. **Confidence calibration after renormalization**: Zeroing constrained modes inflates remaining probabilities. Need original (pre-renorm) confidence for filtering, or recalibrate.
-4. **BUS Level 4 (Paris training)**: Trip-level exact dropped from 71.2% to 27.6%. Short segments lose the discriminative stopping pattern.
-5. ~~**SUBWAY OOF F1 dropped to 0.41**~~: **RESOLVED** (Run 2026-12-03a). Adding the SNCF Transilien/RER GTFS feed fixed SUBWAY F1 to 0.71, beating the student's 0.58. Root cause was missing rail station data.
-6. **Note on Level 3 comparison**: Original uses 80/20 split (10,637 test trips), modedetect uses OOF on 49,124 trips. OOF is a harder evaluation.
+1. **ON_FOOT → CAR misclassification**: 181/959 ON_FOOT trips predicted as CAR (19%). Still the largest absolute error count. GPS noise inflates acceleration features (ACC_STD) making walking look like stop-and-go driving.
+2. **ON_BICYCLE → CAR confusion**: 83/239 bike trips predicted CAR (35%). Paris→Copenhagen transferability gap (cycling infrastructure, speeds). OSM drive/walk/bike layers could help.
+3. **ON_FOOT → SUBWAY: 72 trips (7.5%)** — walking near metro stations. Rule 0 is active but can't help when endpoints are genuinely within 500m of a station.
+4. **IN_VEHICLE match dropped to 57.3%** after pelt_min_size=10. Short car segments after PELT splitting have too few points for reliable features.
+5. **BUS Level 4 (Paris training)**: Trip-level exact dropped from 71.2% to 27.6%. Short segments lose the discriminative stopping pattern.
+6. ~~**SUBWAY OOF F1 dropped to 0.41**~~: **RESOLVED** (Run 2026-12-03a). Adding the SNCF Transilien/RER GTFS feed fixed SUBWAY F1 to 0.71, beating the student's 0.58. Root cause was missing rail station data.
+7. **Note on Level 3 comparison**: Original uses 80/20 split (10,637 test trips), modedetect uses OOF on 49,124 trips. OOF is a harder evaluation.
