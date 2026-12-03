@@ -263,18 +263,20 @@ def parse_google_timeline(json_path: str, start: str = None, end: str = None,
 
 
 def remove_gps_spikes(df: pd.DataFrame,
-                      speed_threshold_kmh: float = 150.0,
+                      speed_threshold_kmh: float = 300.0,
                       median_window: int = 5,
-                      median_threshold_m: float = 500.0,
+                      median_threshold_m: float = 1000.0,
+                      max_gap_s: float = 300.0,
                       max_passes: int = 3) -> pd.DataFrame:
     """Remove GPS spike points using two complementary filters.
 
     Filter 1 — Speed spike: A point is a spike if the speed TO it AND FROM it
     both exceed speed_threshold_kmh. Real movement has high speed in one
-    direction only; a spike jumps away and snaps back.
+    direction only; a spike jumps away and snaps back. Only applied when
+    consecutive points are within max_gap_s of each other (skips time gaps).
 
     Filter 2 — Median filter: For each point, compare its position to the
-    median of a window of neighboring points. If the distance exceeds
+    median of nearby points (within max_gap_s). If the distance exceeds
     median_threshold_m, it's an outlier.
 
     Runs iteratively (up to max_passes) since removing one spike can reveal
@@ -283,9 +285,10 @@ def remove_gps_spikes(df: pd.DataFrame,
     Parameters
     ----------
     df : GPS DataFrame with latitude, longitude, timestamp columns (sorted).
-    speed_threshold_kmh : Both speed_in and speed_out must exceed this.
+    speed_threshold_kmh : Both speed_in and speed_out must exceed this (default 300).
     median_window : Window size for median filter (odd number recommended).
-    median_threshold_m : Distance from median position to flag as spike.
+    median_threshold_m : Distance from median position to flag as spike (default 1000).
+    max_gap_s : Only compare consecutive points within this time gap (seconds).
     max_passes : Maximum iteration passes.
 
     Returns
@@ -305,26 +308,36 @@ def remove_gps_spikes(df: pd.DataFrame,
         lats = df["latitude"].values
         lons = df["longitude"].values
         ts = df["timestamp"].values
-        dt = np.diff(ts.astype("int64") / 1e9)  # seconds
+        dt = np.diff(ts.astype("int64") / 1e9)  # seconds between consecutive points
 
         is_spike = np.zeros(n_before, dtype=bool)
 
-        # Filter 1: Speed spike (high speed in AND out)
+        # Filter 1: Speed spike (high speed in AND out, only within continuous segments)
         dists = _hav(lats[:-1], lons[:-1], lats[1:], lons[1:])
         with np.errstate(divide="ignore", invalid="ignore"):
             speeds_kmh = np.where(dt > 0, dists / dt * 3.6, 0)
 
         for i in range(1, n_before - 1):
+            # Skip if there's a time gap on either side
+            if dt[i - 1] > max_gap_s or dt[i] > max_gap_s:
+                continue
             speed_in = speeds_kmh[i - 1]   # speed from point i-1 to i
             speed_out = speeds_kmh[i]       # speed from point i to i+1
             if speed_in > speed_threshold_kmh and speed_out > speed_threshold_kmh:
                 is_spike[i] = True
 
-        # Filter 2: Median filter
+        # Filter 2: Median filter (only use temporally close neighbors)
         half_w = median_window // 2
         for i in range(n_before):
-            lo = max(0, i - half_w)
-            hi = min(n_before, i + half_w + 1)
+            # Build window of temporally close points
+            lo = i
+            while lo > max(0, i - half_w) and dt[lo - 1] <= max_gap_s:
+                lo -= 1
+            hi = i + 1
+            while hi < min(n_before, i + half_w + 1) and dt[hi - 1] <= max_gap_s:
+                hi += 1
+            if hi - lo < 3:
+                continue  # not enough neighbors to judge
             med_lat = np.median(lats[lo:hi])
             med_lon = np.median(lons[lo:hi])
             dist_to_median = _hav(lats[i], lons[i], med_lat, med_lon)
