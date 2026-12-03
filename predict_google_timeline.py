@@ -327,22 +327,23 @@ def remove_gps_spikes(df: pd.DataFrame,
                 is_spike[i] = True
 
         # Filter 2: Median filter (only use temporally close neighbors)
-        half_w = median_window // 2
-        for i in range(n_before):
-            # Build window of temporally close points
-            lo = i
-            while lo > max(0, i - half_w) and dt[lo - 1] <= max_gap_s:
-                lo -= 1
-            hi = i + 1
-            while hi < min(n_before, i + half_w + 1) and dt[hi - 1] <= max_gap_s:
-                hi += 1
-            if hi - lo < 3:
-                continue  # not enough neighbors to judge
-            med_lat = np.median(lats[lo:hi])
-            med_lon = np.median(lons[lo:hi])
-            dist_to_median = _hav(lats[i], lons[i], med_lat, med_lon)
-            if dist_to_median > median_threshold_m:
-                is_spike[i] = True
+        if median_threshold_m is not None:
+            half_w = median_window // 2
+            for i in range(n_before):
+                # Build window of temporally close points
+                lo = i
+                while lo > max(0, i - half_w) and dt[lo - 1] <= max_gap_s:
+                    lo -= 1
+                hi = i + 1
+                while hi < min(n_before, i + half_w + 1) and dt[hi - 1] <= max_gap_s:
+                    hi += 1
+                if hi - lo < 3:
+                    continue  # not enough neighbors to judge
+                med_lat = np.median(lats[lo:hi])
+                med_lon = np.median(lons[lo:hi])
+                dist_to_median = _hav(lats[i], lons[i], med_lat, med_lon)
+                if dist_to_median > median_threshold_m:
+                    is_spike[i] = True
 
         n_removed = is_spike.sum()
         if n_removed == 0:
@@ -716,7 +717,8 @@ def main():
             return
 
         # Remove GPS spikes before infostop (jump-and-return artifacts)
-        gps = remove_gps_spikes(gps)
+        # Only speed spike filter; median filter too aggressive on raw stream
+        gps = remove_gps_spikes(gps, median_threshold_m=None)
 
         gps = segment_trips_by_infostop(gps)
         if gps["trip_key"].nunique() == 0:
