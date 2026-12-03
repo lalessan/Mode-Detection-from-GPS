@@ -196,7 +196,58 @@ Feature importance: METRO_DIST_END_M #13 (10.9), METRO_DIST_START_M #17 (6.4).
 - **SUBWAY still weak**: OOF F1 only 0.40, Level 4 exact 35.6% (down from 39.3%). Metro endpoint features ranked #13/#17 — model uses them but SUBWAY→WALKING confusion persists (37% at Level 4).
 - **Caveat**: Part of the OOF improvement is from removing 2,128 hard-to-classify trips from evaluation, not purely from better classification.
 
-**Verdict**: New best on the main metric. **CURRENT BEST.**
+**Verdict**: New best on the main metric.
+
+---
+
+## Run 2026-12-03a: Add SNCF Transilien/RER GTFS feed
+
+**Change**: Downloaded the `sncf_transilien_rer.zip` GTFS feed ([f-u0-sncf~transilien~rer](https://www.transit.land/feeds/f-u0-sncf~transilien~rer)) and added it to `GTFS_DIR` alongside the existing `gtfs_idfm.zip` (metro/bus/tram). This is the suburban rail feed (RER + Transilien) that the student used as a second GTFS source (`str`) but was entirely missing from our setup.
+
+**Motivation**: SUBWAY F1 collapsed from 0.66 (baseline) to 0.37–0.40 after switching to per-mode radii. Root cause identified: the student used two GTFS feeds (pmbt + str), but we only had pmbt. The `str` feed contains RER and Transilien station stops — critical for rail/subway discrimination. Stop feature correlations with student's pre-computed features were worst for RAIL (0.76–0.77), consistent with missing rail stops.
+
+**No code changes** — just added one GTFS zip to the existing directory. Deleted stop/route feature caches and retrained.
+
+**Level 3 OOF (49,124 trips, 70 features):**
+
+| Mode | Run 22a (no str) | This run (with str) | Delta | Student |
+|------|-----------------|--------------------:|------:|--------:|
+| BIKE | 0.8432 | 0.8469 | +0.0037 | — |
+| BUS | 0.7026 | **0.7323** | **+0.0297** | — |
+| CAR | 0.9565 | **0.9616** | **+0.0051** | — |
+| SUBWAY | 0.3990 | **0.7057** | **+0.3067** | 0.581 |
+| TRAIN | 0.8522 | **0.8746** | **+0.0224** | — |
+| TRAMWAY | 0.7562 | **0.8045** | **+0.0483** | — |
+| WALKING | 0.9232 | **0.9277** | **+0.0045** | — |
+| **MACRO** | **0.7761** | **0.8362** | **+0.0601** | — |
+
+**Confusion matrix highlights:**
+- SUBWAY→WALKING: 37% → **21.7%** (halved)
+- SUBWAY recall: 40% → **69.5%**
+- SUBWAY confidence gap: -0.002 → **+0.191** (model now confident when correct)
+
+**Level 4 (multi-modal, 50,888 trips):**
+
+| Metric | Run 22a | This run | Delta |
+|--------|---------|----------|-------|
+| ALL excl walk Jaccard | 0.8227 | **0.8358** | **+0.0131** |
+| ALL excl walk exact | 76.7% | **79.1%** | **+2.4%** |
+| SM excl walk exact | 80.1% | — | — |
+| CAR→CAR | 87.9% | **86.7%** | -1.2% |
+| BUS→BUS | 27.1% | **27.6%** | +0.5% |
+| SUBWAY→SUBWAY | 35.6% | **63.0%** | **+27.4%** |
+| TRAIN→TRAIN | 29.7% | **32.2%** | +2.5% |
+| TRAMWAY→TRAMWAY | 31.7% | **48.9%** | **+17.2%** |
+
+**Key observations:**
+- **SUBWAY F1 jumped 0.40 → 0.71** — now beats the student's 0.58. The missing RER/Transilien stops were the root cause.
+- **Every single mode improved** at OOF level. Macro F1 0.78 → 0.84.
+- **SUBWAY Level 4 exact nearly doubled** (35.6% → 63.0%).
+- **TRAMWAY also improved substantially** (+17.2% Level 4 exact) — the str feed likely added tram-rail interchange stations.
+- **CAR→CAR slightly down** (-1.2%) — more stops in the BallTree means slightly more false proximity hits, but net effect is overwhelmingly positive.
+- Stop count changed from 54,848 to 53,208 (deduplication after adding str feed).
+
+**Verdict**: **CURRENT BEST.** Adding the missing GTFS feed was the single most impactful change. SUBWAY is no longer the weak point.
 
 ---
 
@@ -377,6 +428,6 @@ Affected 2903 segment×mode combinations (many segments constrained for multiple
 1. **ON_BICYCLE → CAR confusion**: 72/212 bike trips predicted CAR (34%). Biggest source of error in verifiable trips. Paris→Copenhagen transferability gap (cycling infrastructure, speeds).
 2. **ON_FOOT → CAR misclassification**: 219/870 ON_FOOT trips predicted as CAR (25%). Worsened after endpoint constraint redirected ex-TRAIN to CAR.
 3. **Confidence calibration after renormalization**: Zeroing constrained modes inflates remaining probabilities. Need original (pre-renorm) confidence for filtering, or recalibrate.
-4. **BUS Level 4 (Paris training)**: Trip-level exact dropped from 71.2% to 23.1%. Short segments lose the discriminative stopping pattern.
-5. **SUBWAY OOF F1 dropped to 0.41**: Model conservative about SUBWAY — good for reducing false positives but hurts recall on real subway trips.
-6. **Note on Level 3 comparison**: Original uses 80/20 split (10,637 test trips), modedetect uses OOF on 48,388 trips. OOF is a harder evaluation.
+4. **BUS Level 4 (Paris training)**: Trip-level exact dropped from 71.2% to 27.6%. Short segments lose the discriminative stopping pattern.
+5. ~~**SUBWAY OOF F1 dropped to 0.41**~~: **RESOLVED** (Run 2026-12-03a). Adding the SNCF Transilien/RER GTFS feed fixed SUBWAY F1 to 0.71, beating the student's 0.58. Root cause was missing rail station data.
+6. **Note on Level 3 comparison**: Original uses 80/20 split (10,637 test trips), modedetect uses OOF on 49,124 trips. OOF is a harder evaluation.
