@@ -288,10 +288,10 @@ def fix_gps_spikes(df: pd.DataFrame,
     from modedetect._geo import haversine_m as _hav
 
     total_fixed = 0
+    trips_with_fixes = 0
     results = []
     for tk, grp in df.groupby("trip_key"):
         grp = grp.sort_values("timestamp")
-        orig_idx = grp.index
         n = len(grp)
         if n < 4:
             results.append(grp)
@@ -302,6 +302,7 @@ def fix_gps_spikes(df: pd.DataFrame,
         ts = grp["timestamp"].values
         dt = np.diff(ts.astype("int64") / 1e9)
 
+        trip_fixed = 0
         # Iterate: fixing one spike may reveal another
         for _iteration in range(3):
             dists = _hav(lats[:-1], lons[:-1], lats[1:], lons[1:])
@@ -336,7 +337,21 @@ def fix_gps_spikes(df: pd.DataFrame,
 
             if n_fixed == 0:
                 break
-            total_fixed += n_fixed
+            trip_fixed += n_fixed
+
+        if trip_fixed > 0:
+            trips_with_fixes += 1
+            total_fixed += trip_fixed
+            # Log speed before/after for diagnostics
+            new_dists = _hav(lats[:-1], lons[:-1], lats[1:], lons[1:])
+            with np.errstate(divide="ignore", invalid="ignore"):
+                new_speeds = np.where(dt > 0, new_dists / dt * 3.6, 0)
+            orig_dists = _hav(grp["latitude"].values[:-1], grp["longitude"].values[:-1],
+                              grp["latitude"].values[1:], grp["longitude"].values[1:])
+            with np.errstate(divide="ignore", invalid="ignore"):
+                orig_speeds = np.where(dt > 0, orig_dists / dt * 3.6, 0)
+            logger.info("  %s: fixed %d pts, max_speed %.1f→%.1f km/h",
+                        tk, trip_fixed, orig_speeds.max(), new_speeds.max())
 
         grp = grp.copy()
         grp["latitude"] = lats
@@ -344,8 +359,9 @@ def fix_gps_spikes(df: pd.DataFrame,
         results.append(grp)
 
     result = pd.concat(results)
-    logger.info("GPS spike fix: %d/%d points interpolated (%.2f%%)",
-                total_fixed, len(df), 100 * total_fixed / len(df))
+    logger.info("GPS spike fix: %d points interpolated in %d/%d trips (%.2f%% of %d points)",
+                total_fixed, trips_with_fixes, df["trip_key"].nunique(),
+                100 * total_fixed / len(df), len(df))
     return result
 
 
