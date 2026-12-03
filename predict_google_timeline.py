@@ -708,17 +708,10 @@ def main():
             print("No valid trips found.")
             return
 
-        # Remove GPS spikes per trip (mode-agnostic relative speed filter)
-        n_before_spike = len(gps)
-        cleaned = []
-        for tk, trip_df in gps.groupby("trip_key", sort=False):
-            cleaned.append(remove_gps_spikes(trip_df))
-        gps = pd.concat(cleaned, ignore_index=True)
-        n_spike_removed = n_before_spike - len(gps)
-        if n_spike_removed > 0:
-            logger.info("Per-trip spike removal: removed %d/%d points (%.1f%%)",
-                        n_spike_removed, n_before_spike,
-                        n_spike_removed / n_before_spike * 100)
+        # Note: GPS spike removal was tested but removing points breaks the
+        # quality filter (creates new high-speed gaps between non-adjacent points).
+        # Spikes are better handled by modedetect's iterative speed filter
+        # during feature computation (robust to outliers without removing points).
 
         # Quality filter: remove unreliable trips
         gps = filter_unreliable_trips(gps)
