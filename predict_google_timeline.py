@@ -263,23 +263,23 @@ def parse_google_timeline(json_path: str, start: str = None, end: str = None,
 
 
 def fix_gps_spikes(df: pd.DataFrame,
-                   speed_ratio: float = 5.0,
-                   min_speed_floor_kmh: float = 10.0,
-                   window: int = 5) -> pd.DataFrame:
+                   detour_ratio: float = 3.0,
+                   min_detour_m: float = 50.0) -> pd.DataFrame:
     """Fix GPS spike points by replacing their coordinates with interpolated positions.
 
-    A spike is a point that jumps far away and comes back — speed_in AND speed_out
-    both exceed speed_ratio * local_median_speed. Instead of removing the point
-    (which creates time gaps), we replace its lat/lon with the midpoint of its
-    neighbors. This preserves point count and timestamps.
+    A spike is a point B where dist(A,B) + dist(B,C) >> dist(A,C) — it creates
+    a detour that doesn't match the direct path. This catches both symmetric
+    spikes (jump-and-return) and asymmetric ones (sideways displacement).
+
+    Instead of removing the point (which creates time gaps), we replace its
+    lat/lon with the time-weighted interpolation of neighbors.
 
     Parameters
     ----------
     df : GPS DataFrame with latitude, longitude, timestamp columns.
-    speed_ratio : Spike threshold as multiple of local median speed.
-    min_speed_floor_kmh : Minimum threshold to avoid false positives when
-        nearly stationary.
-    window : Window size for computing local median speed.
+    detour_ratio : Point is a spike if detour / direct_dist > this ratio.
+    min_detour_m : Minimum absolute detour in meters (avoids false positives
+        on very short segments).
 
     Returns
     -------
@@ -300,33 +300,23 @@ def fix_gps_spikes(df: pd.DataFrame,
         lats = grp["latitude"].values.copy()
         lons = grp["longitude"].values.copy()
         ts = grp["timestamp"].values
-        dt = np.diff(ts.astype("int64") / 1e9)
 
         trip_fixed = 0
         # Iterate: fixing one spike may reveal another
         for _iteration in range(3):
-            dists = _hav(lats[:-1], lons[:-1], lats[1:], lons[1:])
-            with np.errstate(divide="ignore", invalid="ignore"):
-                speeds = np.where(dt > 0, dists / dt * 3.6, 0)  # km/h
-
             n_fixed = 0
-            half_w = window // 2
 
             for i in range(1, n - 1):
-                speed_in = speeds[i - 1]
-                speed_out = speeds[i]
+                d_ab = _hav(np.array([lats[i-1]]), np.array([lons[i-1]]),
+                           np.array([lats[i]]), np.array([lons[i]]))[0]
+                d_bc = _hav(np.array([lats[i]]), np.array([lons[i]]),
+                           np.array([lats[i+1]]), np.array([lons[i+1]]))[0]
+                d_ac = _hav(np.array([lats[i-1]]), np.array([lons[i-1]]),
+                           np.array([lats[i+1]]), np.array([lons[i+1]]))[0]
 
-                # Local median speed (excluding speeds involving point i)
-                lo = max(0, i - half_w)
-                hi = min(len(speeds), i + half_w)
-                local_speeds = np.concatenate([speeds[lo:i-1], speeds[i+1:hi]])
-                if len(local_speeds) == 0:
-                    continue
-                local_median = np.median(local_speeds)
+                detour = d_ab + d_bc - d_ac
 
-                threshold = max(local_median * speed_ratio, min_speed_floor_kmh)
-
-                if speed_in > threshold and speed_out > threshold:
+                if detour > min_detour_m and d_ac > 0 and (d_ab + d_bc) / d_ac > detour_ratio:
                     # Replace with interpolated position (weighted by time)
                     dt_before = max((ts[i].astype("int64") - ts[i-1].astype("int64")) / 1e9, 1e-3)
                     dt_after = max((ts[i+1].astype("int64") - ts[i].astype("int64")) / 1e9, 1e-3)
@@ -342,16 +332,6 @@ def fix_gps_spikes(df: pd.DataFrame,
         if trip_fixed > 0:
             trips_with_fixes += 1
             total_fixed += trip_fixed
-            # Log speed before/after for diagnostics
-            new_dists = _hav(lats[:-1], lons[:-1], lats[1:], lons[1:])
-            with np.errstate(divide="ignore", invalid="ignore"):
-                new_speeds = np.where(dt > 0, new_dists / dt * 3.6, 0)
-            orig_dists = _hav(grp["latitude"].values[:-1], grp["longitude"].values[:-1],
-                              grp["latitude"].values[1:], grp["longitude"].values[1:])
-            with np.errstate(divide="ignore", invalid="ignore"):
-                orig_speeds = np.where(dt > 0, orig_dists / dt * 3.6, 0)
-            logger.info("  %s: fixed %d pts, max_speed %.1f→%.1f km/h",
-                        tk, trip_fixed, orig_speeds.max(), new_speeds.max())
 
         grp = grp.copy()
         grp["latitude"] = lats
