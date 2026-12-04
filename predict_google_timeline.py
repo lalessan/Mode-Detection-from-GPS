@@ -262,6 +262,144 @@ def parse_google_timeline(json_path: str, start: str = None, end: str = None,
     return df
 
 
+def kalman_smooth_gps(df: pd.DataFrame,
+                      process_noise_m: float = 5.0,
+                      default_accuracy_m: float = 30.0) -> pd.DataFrame:
+    """Smooth GPS traces using a Kalman filter with accuracy-weighted observations.
+
+    Uses a constant-velocity model in a local meter-scale coordinate system.
+    The GPS accuracy field (meters) controls observation noise: high-accuracy
+    points pull the estimate strongly, low-accuracy ones are smoothed toward
+    the trajectory predicted by velocity.
+
+    Parameters
+    ----------
+    df : GPS DataFrame with latitude, longitude, timestamp, and optionally accuracy.
+    process_noise_m : Process noise std in meters per second of travel.
+        Controls how much the velocity can change between observations.
+    default_accuracy_m : Default accuracy when the accuracy column is missing or NaN.
+
+    Returns
+    -------
+    DataFrame with smoothed latitude/longitude (same length as input).
+    """
+    has_accuracy = "accuracy" in df.columns
+    results = []
+    n_smoothed = 0
+
+    for tk, grp in df.groupby("trip_key"):
+        grp = grp.sort_values("timestamp")
+        n = len(grp)
+        if n < 3:
+            results.append(grp)
+            continue
+
+        lats = grp["latitude"].values.astype(float)
+        lons = grp["longitude"].values.astype(float)
+        ts = grp["timestamp"].values
+
+        if has_accuracy:
+            acc = grp["accuracy"].values.astype(float)
+            acc = np.where(np.isnan(acc) | (acc <= 0), default_accuracy_m, acc)
+        else:
+            acc = np.full(n, default_accuracy_m)
+
+        # Convert to local meters (approximate, centered on first point)
+        lat0, lon0 = lats[0], lons[0]
+        m_per_deg_lat = 111320.0
+        m_per_deg_lon = 111320.0 * np.cos(np.radians(lat0))
+
+        x = (lons - lon0) * m_per_deg_lon  # east in meters
+        y = (lats - lat0) * m_per_deg_lat  # north in meters
+
+        # Time deltas in seconds
+        dt = np.diff(ts).astype("float64") / 1e9  # nanoseconds to seconds
+        dt = np.maximum(dt, 0.1)  # avoid zero dt
+
+        # State: [x, y, vx, vy]
+        # Forward pass
+        state = np.array([x[0], y[0], 0.0, 0.0])
+        # Initial covariance: trust first position to accuracy, unknown velocity
+        P = np.diag([acc[0]**2, acc[0]**2, 10.0**2, 10.0**2])
+
+        states_fwd = [state.copy()]
+        covs_fwd = [P.copy()]
+
+        for i in range(1, n):
+            d = dt[i - 1]
+            # Predict
+            F = np.array([
+                [1, 0, d, 0],
+                [0, 1, 0, d],
+                [0, 0, 1, 0],
+                [0, 0, 0, 1],
+            ])
+            q = process_noise_m * d
+            Q = np.diag([0.5 * q**2, 0.5 * q**2, q**2, q**2])
+
+            state_pred = F @ state
+            P_pred = F @ P @ F.T + Q
+
+            # Update with observation
+            H = np.array([
+                [1, 0, 0, 0],
+                [0, 1, 0, 0],
+            ])
+            R = np.diag([acc[i]**2, acc[i]**2])
+
+            z = np.array([x[i], y[i]])
+            innovation = z - H @ state_pred
+            S = H @ P_pred @ H.T + R
+            K = P_pred @ H.T @ np.linalg.inv(S)
+
+            state = state_pred + K @ innovation
+            P = (np.eye(4) - K @ H) @ P_pred
+
+            states_fwd.append(state.copy())
+            covs_fwd.append(P.copy())
+
+        # Backward pass (RTS smoother)
+        states_smooth = [None] * n
+        states_smooth[-1] = states_fwd[-1]
+
+        for i in range(n - 2, -1, -1):
+            d = dt[i]
+            F = np.array([
+                [1, 0, d, 0],
+                [0, 1, 0, d],
+                [0, 0, 1, 0],
+                [0, 0, 0, 1],
+            ])
+            q = process_noise_m * d
+            Q = np.diag([0.5 * q**2, 0.5 * q**2, q**2, q**2])
+
+            P_pred = F @ covs_fwd[i] @ F.T + Q
+            try:
+                G = covs_fwd[i] @ F.T @ np.linalg.inv(P_pred)
+            except np.linalg.LinAlgError:
+                states_smooth[i] = states_fwd[i]
+                continue
+
+            states_smooth[i] = states_fwd[i] + G @ (states_smooth[i + 1] - F @ states_fwd[i])
+
+        # Convert back to lat/lon
+        smoothed_x = np.array([s[0] for s in states_smooth])
+        smoothed_y = np.array([s[1] for s in states_smooth])
+        smoothed_lats = lat0 + smoothed_y / m_per_deg_lat
+        smoothed_lons = lon0 + smoothed_x / m_per_deg_lon
+
+        grp = grp.copy()
+        grp["latitude"] = smoothed_lats
+        grp["longitude"] = smoothed_lons
+        results.append(grp)
+        n_smoothed += 1
+
+    result = pd.concat(results)
+    logger.info("Kalman smoothing: smoothed %d/%d trips (accuracy-weighted)",
+                n_smoothed, df["trip_key"].nunique())
+    return result
+
+
 def fix_gps_spikes(df: pd.DataFrame,
                    detour_ratio: float = 2.5,
                    min_detour_m: float = 50.0) -> pd.DataFrame:
@@ -734,6 +872,9 @@ def main():
 
         # Fix GPS spikes by interpolating their coordinates (preserves point count)
         gps = fix_gps_spikes(gps)
+
+        # Kalman smooth: accuracy-weighted smoothing of GPS traces
+        gps = kalman_smooth_gps(gps)
 
         # Re-check for stationary trips: spike fix may shrink trips below 150m
         from modedetect._geo import haversine_m as _hav_check
