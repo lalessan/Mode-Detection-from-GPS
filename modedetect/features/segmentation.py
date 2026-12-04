@@ -85,7 +85,7 @@ def segment_trip_signals(
     X_cont_std = scaler.fit_transform(X_cont)
 
     signal_arrays = []
-    for mode in ("bus", "train", "subway", "tram"):
+    for mode in ("bus", "train", "subway", "tram", "cycling", "walking"):
         arr = route_signals.get(mode)
         if arr is None:
             arr = np.zeros(len(df), dtype=np.int8)
@@ -95,7 +95,8 @@ def segment_trip_signals(
     signal = np.hstack([X_cont_std, X_bin])
 
     # Equal weights (mode-agnostic — no label leakage)
-    weights = np.array([1.0, 1.0, 0.75, 0.75, 0.75, 0.75])
+    # 2 continuous (speed, bearing rate) + 6 binary route signals
+    weights = np.array([1.0, 1.0, 0.75, 0.75, 0.75, 0.75, 0.75, 0.75])
     signal = signal * weights
 
     return _run_pelt(signal, len(df), config)

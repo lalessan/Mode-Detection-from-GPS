@@ -95,7 +95,7 @@ def _segment_trip_chunk(gps_chunk: pd.DataFrame) -> pd.DataFrame:
                 lat = trip_df[cfg.col_latitude].astype("float64").values
                 lon = trip_df[cfg.col_longitude].astype("float64").values
                 for mode_name, tree in rbt.items():
-                    if mode_name in feat_routes.TRANSIT_MODES:
+                    if mode_name in feat_routes.ALL_ROUTE_MODES:
                         route_signals[mode_name] = feat_routes.generate_route_signal(
                             tree, lat, lon, cfg.route_search_radius_m,
                         )
@@ -804,7 +804,7 @@ class ModeDetector:
                         lat = trip_df[cfg.col_latitude].astype("float64").values
                         lon = trip_df[cfg.col_longitude].astype("float64").values
                         for mode_name, rbt in self._route_balltrees.items():
-                            if mode_name in feat_routes.TRANSIT_MODES:
+                            if mode_name in feat_routes.ALL_ROUTE_MODES:
                                 route_signals[mode_name] = feat_routes.generate_route_signal(
                                     rbt, lat, lon, cfg.route_search_radius_m,
                                 )
@@ -1438,7 +1438,7 @@ class ModeDetector:
             logger.warning("OSM PBF provided but not extracted. Run .prepare_osm() first.")
             return False
 
-        for mode in feat_routes.TRANSIT_MODES:
+        for mode in feat_routes.ALL_ROUTE_MODES:
             pq = routes_dir / f"{mode}.parquet"
             if pq.exists():
                 logger.info("Loading route BallTree: %s ...", mode)

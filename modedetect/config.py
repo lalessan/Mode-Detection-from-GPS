@@ -126,6 +126,7 @@ def is_proximity_feature(col: str) -> bool:
     """Return True if the column is a proximity/infrastructure feature."""
     PROXIMITY_EXACT = {
         "bus_match_pct", "tram_match_pct", "train_match_pct", "subway_match_pct",
+        "cycling_match_pct", "walking_match_pct",
     }
     PROXIMITY_PREFIXES = (
         "STOPS_NUM_", "STOPS_MINDIST_", "STOPS_CLOSEST_",

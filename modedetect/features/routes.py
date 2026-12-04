@@ -28,6 +28,12 @@ EARTH_RADIUS_M = 6_371_000.0
 # Transit modes whose match percentage becomes a feature
 TRANSIT_MODES = ("bus", "tram", "train", "subway")
 
+# Network modes (road infrastructure) — also route-matched
+NETWORK_MODES = ("cycling", "walking")
+
+# All modes that get route matching features
+ALL_ROUTE_MODES = TRANSIT_MODES + NETWORK_MODES
+
 
 # ── OSM extraction ───────────────────────────────────────────────────
 
@@ -280,7 +286,7 @@ def compute_route_features(
     CHUNK = 500_000
     n_chunks = (n_points + CHUNK - 1) // CHUNK
 
-    for mode_name in TRANSIT_MODES:
+    for mode_name in ALL_ROUTE_MODES:
         col = f"{mode_name}_match_pct"
         rbt = route_balltrees.get(mode_name)
 
@@ -376,7 +382,7 @@ def batch_route_signals(
     CHUNK = 500_000
     n_chunks = (n_points + CHUNK - 1) // CHUNK
 
-    for mode_name in TRANSIT_MODES:
+    for mode_name in ALL_ROUTE_MODES:
         col = f"_rsig_{mode_name}"
         rbt = route_balltrees.get(mode_name)
 
