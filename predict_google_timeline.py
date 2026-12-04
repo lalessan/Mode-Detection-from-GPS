@@ -302,6 +302,25 @@ def fix_gps_spikes(df: pd.DataFrame,
         ts = grp["timestamp"].values
 
         trip_fixed = 0
+
+        # Check endpoints: if first or last point jumps far relative to
+        # the median inter-point distance, snap it to its neighbor
+        all_dists = _hav(lats[:-1], lons[:-1], lats[1:], lons[1:])
+        med_dist = np.median(all_dists) if len(all_dists) > 0 else 0
+        endpoint_threshold = max(med_dist * detour_ratio, min_detour_m)
+        # Last point
+        d_last = all_dists[-1] if len(all_dists) > 0 else 0
+        if d_last > endpoint_threshold:
+            lats[-1] = lats[-2]
+            lons[-1] = lons[-2]
+            trip_fixed += 1
+        # First point
+        d_first = all_dists[0] if len(all_dists) > 0 else 0
+        if d_first > endpoint_threshold:
+            lats[0] = lats[1]
+            lons[0] = lons[1]
+            trip_fixed += 1
+
         # Iterate: fixing one spike may reveal another
         for _iteration in range(3):
             n_fixed = 0
