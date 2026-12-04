@@ -263,7 +263,7 @@ def parse_google_timeline(json_path: str, start: str = None, end: str = None,
 
 
 def kalman_smooth_gps(df: pd.DataFrame,
-                      process_noise_m: float = 5.0,
+                      process_noise_m: float = 20.0,
                       default_accuracy_m: float = 30.0) -> pd.DataFrame:
     """Smooth GPS traces using a Kalman filter with accuracy-weighted observations.
 
@@ -872,6 +872,10 @@ def main():
 
         # Fix GPS spikes by interpolating their coordinates (preserves point count)
         gps = fix_gps_spikes(gps)
+
+        # Kalman smooth: accuracy-weighted, light touch (high process noise
+        # so only genuinely bad points like sub-second intervals get corrected)
+        gps = kalman_smooth_gps(gps)
 
         # Re-check for stationary trips: spike fix may shrink trips below 150m
         from modedetect._geo import haversine_m as _hav_check
