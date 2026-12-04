@@ -509,7 +509,39 @@ Affected 2903 segment×mode combinations (many segments constrained for multiple
 - **ON_FOOT→CAR down by 50**: combined effect of better spike fix and segmentation.
 - **Post-processing Rule 0 already active**: zeroed constrained modes for 3218 segments. Remaining 72 ON_FOOT→SUBWAY trips are genuinely near metro stations (<500m).
 
-**Verdict:** **CURRENT BEST.** Largest single improvement (+8.6pp overall). The pelt_min_size change had the biggest effect — enabling multi-modal segmentation for sparse GPS data.
+**Verdict:** Largest single improvement (+8.6pp overall). The pelt_min_size change had the biggest effect — enabling multi-modal segmentation for sparse GPS data.
+
+---
+
+## GT-Run 10: Endpoint spike fix + post-spike stationary recheck
+
+**Changes** (vs GT-Run 9):
+1. **Endpoint spike detection** — the detour-based spike fix skipped first/last points (no two neighbors). Now checks if first or last point jumps > `detour_ratio × median_distance` from its neighbor and snaps it. Example: trip_2757's last point jumped 1.5km back to the start position, destroying STRAIGHTNESS (0.005 instead of ~0.5).
+2. **Post-spike stationary recheck** — the stationary filter (max_range < 150m) runs before spike fix inside `segment_trips_by_infostop`. A spike could push a stationary trip past 150m, then get interpolated back. Now re-checks after spike fix and drops newly-stationary trips.
+
+**Result**:
+
+| Metric | GT-Run 9 | GT-Run 10 | Delta |
+|--------|----------|-----------|-------|
+| Overall agreement | 57.0% | **58.2%** | **+1.2pp** |
+| Verifiable only | 62.8% | **63.9%** | **+1.1pp** |
+| Both confident (≥0.7/≥70) | 64.2% | **65.3%** | **+1.1pp** |
+| ON_FOOT match | 61.1% | **62.4%** | **+1.3pp** |
+| ON_BICYCLE match | 40.2% | **42.3%** | **+2.1pp** |
+| IN_VEHICLE match | 57.3% | **57.9%** | +0.6pp |
+| ON_FOOT→CAR | 181 | **165** | **−16 trips** |
+| ON_BICYCLE→CAR | 83 | **80** | −3 |
+| CAR predictions | 324 | **303** | −21 |
+| TRAIN predictions | 27 | **20** | −7 |
+| Trips | 1341 | **1296** | −45 (30 newly-stationary removed) |
+
+**Key observations:**
+- **30 additional stationary trips removed** after spike fix revealed them (spikes had inflated max_range past 150m).
+- **ON_FOOT→CAR down by 16**: endpoint spikes were inflating STRAIGHTNESS and speed features.
+- **TRAIN predictions halved** (27→20): endpoint jumps near train stations were creating false rail predictions.
+- **ON_BICYCLE improved +2.1pp**: endpoint spikes also affected bike trips.
+
+**Verdict:** **CURRENT BEST.** Incremental but consistent improvement. Cumulative progress from GT-Run 7 baseline: overall 45.8% → 58.2% (+12.4pp), verifiable 51.4% → 63.9% (+12.5pp).
 
 ---
 
@@ -529,8 +561,8 @@ Affected 2903 segment×mode combinations (many segments constrained for multiple
 
 ## Open issues
 
-1. **ON_FOOT → CAR misclassification**: 181/959 ON_FOOT trips predicted as CAR (19%). Still the largest absolute error count. GPS noise inflates acceleration features (ACC_STD) making walking look like stop-and-go driving.
-2. **ON_BICYCLE → CAR confusion**: 83/239 bike trips predicted CAR (35%). Paris→Copenhagen transferability gap (cycling infrastructure, speeds). OSM drive/walk/bike layers could help.
+1. **ON_FOOT → CAR misclassification**: 165/923 ON_FOOT trips predicted as CAR (18%). Still the largest absolute error count. GPS noise inflates acceleration features (ACC_STD) making walking look like stop-and-go driving.
+2. **ON_BICYCLE → CAR confusion**: 80/239 bike trips predicted CAR (33%). Paris→Copenhagen transferability gap (cycling infrastructure, speeds). OSM drive/walk/bike layers could help.
 3. **ON_FOOT → SUBWAY: 72 trips (7.5%)** — walking near metro stations. Rule 0 is active but can't help when endpoints are genuinely within 500m of a station.
 4. **IN_VEHICLE match dropped to 57.3%** after pelt_min_size=10. Short car segments after PELT splitting have too few points for reliable features.
 5. **BUS Level 4 (Paris training)**: Trip-level exact dropped from 71.2% to 27.6%. Short segments lose the discriminative stopping pattern.
