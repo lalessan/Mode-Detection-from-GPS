@@ -781,7 +781,7 @@ def level3_compare_confusion(merged_orig, orig_clf, orig_feature_cols,
             else:
                 named_imp[k] = v
         sorted_imp = sorted(named_imp.items(), key=lambda x: x[1], reverse=True)
-        for i, (feat, gain) in enumerate(sorted_imp[:30]):
+        for i, (feat, gain) in enumerate(sorted_imp):
             print(f"    {i+1:>2}. {feat:<40s} {gain:>10.1f}")
 
         # Show stop-related features specifically
