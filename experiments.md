@@ -545,6 +545,34 @@ Affected 2903 segment×mode combinations (many segments constrained for multiple
 
 ---
 
+## GT-Run 11: Temporal thinning (<5s interval)
+
+**Changes** (vs GT-Run 10):
+1. **Temporal thinning** — when two consecutive GPS points are <5 seconds apart, drop the one with worse accuracy. Sub-second intervals create extreme instantaneous speeds from normal GPS uncertainty (~17m), inflating SPEED_MAX and ACC_STD features. Example: trip_732 had a 1.6s gap with acc=58m creating 129 km/h apparent speed.
+2. **Kalman filter attempted and reverted** — tried accuracy-weighted Kalman smoothing (constant-velocity model + RTS backward pass) but it over-smoothed: reduced spatial extent below 150m threshold (lost 215 trips), flattened speed/acceleration patterns, dropped accuracy from 58.2% to 51.9%. Even with higher process noise (20 m/s), still lost 169 trips and dropped to 54.6%.
+
+**Result**:
+
+| Metric | GT-Run 10 | GT-Run 11 | Delta |
+|--------|-----------|-----------|-------|
+| Overall agreement | 58.2% | **58.5%** | +0.3pp |
+| Verifiable only | 63.9% | **64.7%** | **+0.8pp** |
+| Both confident (≥0.7/≥70) | 65.3% | **65.6%** | +0.3pp |
+| ON_FOOT match | 62.4% | **63.0%** | +0.6pp |
+| ON_BICYCLE match | 42.3% | 41.4% | −0.9pp |
+| IN_VEHICLE match | 57.9% | 57.3% | −0.6pp |
+| Trips | 1296 | 1273 | −23 (thinning reduced some below min_points) |
+
+**Key observations:**
+- **Verifiable accuracy improved +0.8pp** — the main gain. Removing sub-second points reduces inflated speed/acceleration features.
+- **ON_FOOT→CAR down from 165→158**: fewer walking trips misclassified as driving due to GPS jitter speeds.
+- **ON_BICYCLE slightly worse** (−0.9pp): some bike trips had legitimately dense GPS that the 5s threshold thinned too aggressively.
+- **Kalman filter lesson**: GPS coordinate smoothing is fundamentally incompatible with speed-based features. The model needs raw speed variance to distinguish modes.
+
+**Verdict:** **CURRENT BEST** (verifiable). Small but consistent improvement. Cumulative progress from GT-Run 7: overall 45.8% → 58.5% (+12.7pp), verifiable 51.4% → 64.7% (+13.3pp).
+
+---
+
 ## Key findings
 
 1. **GPS quality filter is essential**: Google Timeline has cell tower bouncing (jumps of 6–13km), sparse sampling (~60s), and teleportation artefacts. Removed 287/1500 trips (19%).
@@ -561,9 +589,9 @@ Affected 2903 segment×mode combinations (many segments constrained for multiple
 
 ## Open issues
 
-1. **ON_FOOT → CAR misclassification**: 165/923 ON_FOOT trips predicted as CAR (18%). Still the largest absolute error count. GPS noise inflates acceleration features (ACC_STD) making walking look like stop-and-go driving.
-2. **ON_BICYCLE → CAR confusion**: 80/239 bike trips predicted CAR (33%). Paris→Copenhagen transferability gap (cycling infrastructure, speeds). OSM drive/walk/bike layers could help.
-3. **ON_FOOT → SUBWAY: 72 trips (7.5%)** — walking near metro stations. Rule 0 is active but can't help when endpoints are genuinely within 500m of a station.
+1. **ON_FOOT → CAR misclassification**: 158/906 ON_FOOT trips predicted as CAR (17%). Still the largest absolute error count. GPS noise inflates acceleration features (ACC_STD) making walking look like stop-and-go driving.
+2. **ON_BICYCLE → CAR confusion**: 77/232 bike trips predicted CAR (33%). Paris→Copenhagen transferability gap (cycling infrastructure, speeds). OSM drive/walk/bike layers could help.
+3. **ON_FOOT → SUBWAY: 76 trips (8.4%)** — walking near metro stations. Rule 0 is active but can't help when endpoints are genuinely within 500m of a station.
 4. **IN_VEHICLE match dropped to 57.3%** after pelt_min_size=10. Short car segments after PELT splitting have too few points for reliable features.
 5. **BUS Level 4 (Paris training)**: Trip-level exact dropped from 71.2% to 27.6%. Short segments lose the discriminative stopping pattern.
 6. ~~**SUBWAY OOF F1 dropped to 0.41**~~: **RESOLVED** (Run 2026-12-03a). Adding the SNCF Transilien/RER GTFS feed fixed SUBWAY F1 to 0.71, beating the student's 0.58. Root cause was missing rail station data.
