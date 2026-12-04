@@ -400,6 +400,43 @@ def kalman_smooth_gps(df: pd.DataFrame,
     return result
 
 
+def thin_subsecond_points(df: pd.DataFrame,
+                          min_interval_s: float = 5.0) -> pd.DataFrame:
+    """Remove GPS points that are too close in time.
+
+    When consecutive points are < min_interval_s apart, keep the one with
+    better (lower) accuracy. If no accuracy column, keep the first.
+    This prevents normal GPS uncertainty from creating extreme speeds.
+    """
+    has_acc = "accuracy" in df.columns
+    keep_mask = np.ones(len(df), dtype=bool)
+
+    for _tk, grp in df.groupby("trip_key"):
+        grp = grp.sort_values("timestamp")
+        idx = grp.index.values
+        ts = grp["timestamp"].values
+        acc = grp["accuracy"].values if has_acc else None
+
+        i = 0
+        while i < len(idx) - 1:
+            dt = (ts[i + 1] - ts[i]) / np.timedelta64(1, "s")
+            if dt < min_interval_s:
+                # Drop the point with worse accuracy
+                if acc is not None:
+                    drop = i if acc[i] > acc[i + 1] else i + 1
+                else:
+                    drop = i + 1
+                keep_mask[idx[drop]] = False
+            i += 1
+
+    n_dropped = (~keep_mask).sum()
+    result = df[keep_mask]
+    if n_dropped > 0:
+        logger.info("Temporal thinning: dropped %d points with <%.0fs interval (%.1f%%)",
+                    n_dropped, min_interval_s, 100 * n_dropped / len(df))
+    return result
+
+
 def fix_gps_spikes(df: pd.DataFrame,
                    detour_ratio: float = 2.5,
                    min_detour_m: float = 50.0) -> pd.DataFrame:
@@ -873,9 +910,10 @@ def main():
         # Fix GPS spikes by interpolating their coordinates (preserves point count)
         gps = fix_gps_spikes(gps)
 
-        # Kalman smooth: accuracy-weighted, light touch (high process noise
-        # so only genuinely bad points like sub-second intervals get corrected)
-        gps = kalman_smooth_gps(gps)
+        # Thin sub-second GPS points: when two points are very close in time,
+        # normal GPS uncertainty creates extreme instantaneous speeds.
+        # Keep the point with better (lower) accuracy.
+        gps = thin_subsecond_points(gps, min_interval_s=5.0)
 
         # Re-check for stationary trips: spike fix may shrink trips below 150m
         from modedetect._geo import haversine_m as _hav_check
