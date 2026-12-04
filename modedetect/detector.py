@@ -1440,6 +1440,9 @@ class ModeDetector:
 
         for mode in feat_routes.ALL_ROUTE_MODES:
             pq = routes_dir / f"{mode}.parquet"
+            # Also check student-style naming: e.g. cycling_routes.parquet
+            if not pq.exists():
+                pq = routes_dir / f"{mode}_routes.parquet"
             if pq.exists():
                 logger.info("Loading route BallTree: %s ...", mode)
                 self._route_balltrees[mode] = feat_routes.build_route_balltree(
