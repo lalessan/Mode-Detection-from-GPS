@@ -874,7 +874,9 @@ def main():
         gps = fix_gps_spikes(gps)
 
         # Kalman smooth: accuracy-weighted smoothing of GPS traces
+        print(f"[DEBUG] Before Kalman: trip_732 lat sample = {gps[gps['trip_key']=='trip_732']['latitude'].values[:3] if 'trip_732' in gps['trip_key'].values else 'N/A'}")
         gps = kalman_smooth_gps(gps)
+        print(f"[DEBUG] After Kalman:  trip_732 lat sample = {gps[gps['trip_key']=='trip_732']['latitude'].values[:3] if 'trip_732' in gps['trip_key'].values else 'N/A'}")
 
         # Re-check for stationary trips: spike fix may shrink trips below 150m
         from modedetect._geo import haversine_m as _hav_check
