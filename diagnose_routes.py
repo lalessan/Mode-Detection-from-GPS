@@ -23,7 +23,13 @@ for mode in ALL_ROUTE_MODES:
             gdf = gpd.read_parquet(p)
             print(f"  {suffix}: {len(gdf)} ways, geom types: {gdf.geometry.geom_type.value_counts().to_dict()}")
             # Count total coordinate points
-            n_coords = sum(len(g.coords) if hasattr(g, 'coords') else sum(len(l.coords) for l in g.geoms) for g in gdf.geometry)
+            def _count_coords(g):
+                if g.geom_type == 'LineString':
+                    return len(g.coords)
+                elif g.geom_type == 'MultiLineString':
+                    return sum(len(l.coords) for l in g.geoms)
+                return 0
+            n_coords = sum(_count_coords(g) for g in gdf.geometry)
             print(f"    Total coordinates: {n_coords}")
             break
     else:
