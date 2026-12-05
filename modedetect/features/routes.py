@@ -120,9 +120,43 @@ class RouteBallTree:
         return self.tree is None
 
 
+# Filters to select dedicated infrastructure from pyrosm network exports.
+# pyrosm.get_network("cycling") returns ALL roads where cycling is allowed
+# (including residential, service, etc.). We only want dedicated cycling infra.
+# Same for walking — we only want pedestrian-specific paths.
+NETWORK_FILTERS = {
+    "cycling": {
+        "highway": {"cycleway"},
+        "bicycle": {"designated"},
+    },
+    "walking": {
+        "highway": {"footway", "pedestrian", "steps", "path"},
+    },
+}
+
+
+def _filter_network(gdf: gpd.GeoDataFrame, mode: str) -> gpd.GeoDataFrame:
+    """Filter a network GeoDataFrame to dedicated infrastructure only."""
+    filt = NETWORK_FILTERS.get(mode)
+    if filt is None:
+        return gdf
+
+    mask = pd.Series(False, index=gdf.index)
+    for col, values in filt.items():
+        if col in gdf.columns:
+            mask |= gdf[col].isin(values)
+
+    n_before = len(gdf)
+    gdf = gdf[mask]
+    logger.info("Filtered %s network: %d → %d ways (dedicated infrastructure)",
+                mode, n_before, len(gdf))
+    return gdf
+
+
 def build_route_balltree(
     parquet_path: Path,
     densify_spacing_m: int | None = None,
+    network_mode: str | None = None,
 ) -> RouteBallTree:
     """Load a route parquet and build a RouteBallTree.
 
@@ -130,8 +164,12 @@ def build_route_balltree(
     ----------
     parquet_path : path to a GeoDataFrame parquet
     densify_spacing_m : if set, densify geometries to this spacing before building
+    network_mode : if "cycling" or "walking", filter to dedicated infrastructure
     """
     gdf = gpd.read_parquet(parquet_path)
+
+    if network_mode is not None:
+        gdf = _filter_network(gdf, network_mode)
 
     if densify_spacing_m is not None and densify_spacing_m > 0:
         gdf = _densify_gdf(gdf, densify_spacing_m)
