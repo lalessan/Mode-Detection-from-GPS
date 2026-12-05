@@ -2,6 +2,7 @@
 import sys
 sys.path.insert(0, ".")
 
+import pickle
 import numpy as np
 import pandas as pd
 import geopandas as gpd
@@ -10,6 +11,8 @@ from pathlib import Path
 from modedetect.features.routes import (
     build_route_balltree, fast_match, ALL_ROUTE_MODES, RouteBallTree
 )
+
+CACHE_PATH = Path("checkpoints/route_balltrees.pkl")
 
 # ── 1. Check which parquets exist ──
 routes_dir = Path("4_Route_Matching/osm_routes")
@@ -35,24 +38,37 @@ for mode in ALL_ROUTE_MODES:
     else:
         print(f"  {mode}: NOT FOUND")
 
-# ── 2. Build BallTrees and check sizes ──
+# ── 2. Build BallTrees (cached) ──
 print(f"\n{'=' * 60}")
 print("2. BALLTREE CONSTRUCTION")
 print("=" * 60)
 trees = {}
-for mode in ALL_ROUTE_MODES:
-    pq = routes_dir / f"{mode}.parquet"
-    if not pq.exists():
-        pq = routes_dir / f"{mode}_routes.parquet"
-    if not pq.exists():
-        print(f"  {mode}: no parquet found")
-        continue
-    rbt = build_route_balltree(pq)
-    trees[mode] = rbt
-    if rbt.tree is not None:
-        print(f"  {mode}: BallTree with {rbt.tree.data.shape[0]} points")
-    else:
-        print(f"  {mode}: EMPTY BallTree")
+if CACHE_PATH.exists():
+    print(f"  Loading cached BallTrees from {CACHE_PATH}")
+    with open(CACHE_PATH, "rb") as f:
+        trees = pickle.load(f)
+    for mode, rbt in trees.items():
+        if rbt.tree is not None:
+            print(f"  {mode}: BallTree with {rbt.tree.data.shape[0]} points (cached)")
+else:
+    for mode in ALL_ROUTE_MODES:
+        pq = routes_dir / f"{mode}.parquet"
+        if not pq.exists():
+            pq = routes_dir / f"{mode}_routes.parquet"
+        if not pq.exists():
+            print(f"  {mode}: no parquet found")
+            continue
+        print(f"  Building {mode}...", end=" ", flush=True)
+        rbt = build_route_balltree(pq)
+        trees[mode] = rbt
+        if rbt.tree is not None:
+            print(f"BallTree with {rbt.tree.data.shape[0]} points")
+        else:
+            print(f"EMPTY")
+    CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with open(CACHE_PATH, "wb") as f:
+        pickle.dump(trees, f)
+    print(f"  Saved cache to {CACHE_PATH}")
 
 # ── 3. Test on sample GPS points ──
 print(f"\n{'=' * 60}")
