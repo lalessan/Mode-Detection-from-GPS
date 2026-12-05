@@ -104,9 +104,11 @@ if gps_ckpt.exists():
                 break
 
     # Sample trips by mode
-    lat_col = "latitude" if "latitude" in gps.columns else "WLATITUDE"
-    lon_col = "longitude" if "longitude" in gps.columns else "WLONGITUDE"
-    tk_col = "trip_key" if "trip_key" in gps.columns else "TRIP_KEY"
+    print(f"  GPS columns: {list(gps.columns)[:10]}")
+    lat_col = next(c for c in gps.columns if c.lower() in ("latitude", "wlatitude"))
+    lon_col = next(c for c in gps.columns if c.lower() in ("longitude", "wlongitude"))
+    tk_col = next(c for c in gps.columns if c.lower() in ("trip_key",))
+    print(f"  Using: tk={tk_col}, lat={lat_col}, lon={lon_col}")
 
     for mode_label in ["BIKE", "CAR", "WALKING", "BUS"]:
         if labels is None:
