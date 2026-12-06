@@ -611,7 +611,42 @@ Affected 2903 segment×mode combinations (many segments constrained for multiple
 - **ON_BICYCLE slightly worse** (−0.9pp): some bike trips had legitimately dense GPS that the 5s threshold thinned too aggressively.
 - **Kalman filter lesson**: GPS coordinate smoothing is fundamentally incompatible with speed-based features. The model needs raw speed variance to distinguish modes.
 
-**Verdict:** **CURRENT BEST** (verifiable). Small but consistent improvement. Cumulative progress from GT-Run 7: overall 45.8% → 58.5% (+12.7pp), verifiable 51.4% → 64.7% (+13.3pp).
+**Verdict:** Small but consistent improvement. Cumulative progress from GT-Run 7: overall 45.8% → 58.5% (+12.7pp), verifiable 51.4% → 64.7% (+13.3pp).
+
+---
+
+## GT-Run 12: Model with cycling/walking OSM features (Run 2026-12-05a)
+
+**Changes** (vs GT-Run 11):
+1. **New model** — retrained on Paris with cycling/walking OSM route matching features (`cycling_match_pct`, `walking_match_pct`) and cycling/walking route signals in PELT segmentation (8 channels, up from 6). Model has 72 features (up from 70).
+2. **Full rebuild** (`--clean`) — all checkpoints regenerated from scratch with new model. Copenhagen OSM cycling network filtered: 1.2M → 66K ways; walking: 1.4M → 406K ways.
+
+**Result**:
+
+| Metric | GT-Run 11 | GT-Run 12 | Delta |
+|--------|-----------|-----------|-------|
+| Overall agreement | 58.5% | **61.6%** | **+3.1pp** |
+| Verifiable only | 64.7% | **67.3%** | **+2.6pp** |
+| Both confident (≥0.7/≥70) | 65.6% | **69.0%** | **+3.4pp** |
+| ON_FOOT match | 63.0% | **68.6%** | **+5.6pp** |
+| ON_BICYCLE match | 41.4% | 34.5% | −6.9pp |
+| IN_VEHICLE match | 57.3% | **61.5%** | **+4.2pp** |
+| ON_FOOT→CAR | 158 | **155** | −3 |
+| ON_BICYCLE→CAR | ~77 | **84** | +7 |
+| SUBWAY predictions | — | 89 | — |
+| TRAIN predictions | — | 17 | — |
+| Trips | 1273 | 1248 | −25 |
+| Segments | — | 1908 | — |
+| Multi-modal trips | — | 563 (44%) | — |
+
+**Key observations:**
+- **ON_FOOT match jumped +5.6pp** (63.0→68.6%): largest per-mode gain. Likely from cycling/walking route signals in PELT changing segment boundaries — better separation of walking from car segments.
+- **IN_VEHICLE match +4.2pp** (57.3→61.5%): also benefits from improved segmentation.
+- **ON_BICYCLE degraded −6.9pp** (41.4→34.5%): 84/232 bike trips predicted as CAR (36%). The extra PELT channels may over-segment bike trips, and short bike segments lack discriminative features.
+- **ON_FOOT→SUBWAY**: 70 trips (7.7%) — slightly down from previous ~76. Post-processing Rule 0 zeroed 3997 segment×mode combos.
+- **Verifiable confidence at 0.80**: 70.3% agreement (764 trips) — best high-confidence accuracy across all runs.
+
+**Verdict:** **CURRENT BEST.** Substantial improvement on ON_FOOT (+5.6pp) and IN_VEHICLE (+4.2pp) at cost of ON_BICYCLE (−6.9pp). Net positive: overall +3.1pp, verifiable +2.6pp. Cumulative from GT-Run 7: overall 45.8% → 61.6% (+15.8pp), verifiable 51.4% → 67.3% (+15.9pp).
 
 ---
 
@@ -631,10 +666,10 @@ Affected 2903 segment×mode combinations (many segments constrained for multiple
 
 ## Open issues
 
-1. **ON_FOOT → CAR misclassification**: 158/906 ON_FOOT trips predicted as CAR (17%). Still the largest absolute error count. GPS noise inflates acceleration features (ACC_STD) making walking look like stop-and-go driving.
-2. **ON_BICYCLE → CAR confusion**: 77/232 bike trips predicted CAR (33%). Paris→Copenhagen transferability gap (cycling infrastructure, speeds). OSM cycling/walking features tried (Run 2026-12-05a) but not discriminative — cyclists don't follow cycleways closely, and OSM networks are fragmented.
-3. **ON_FOOT → SUBWAY: 76 trips (8.4%)** — walking near metro stations. Rule 0 is active but can't help when endpoints are genuinely within 500m of a station.
-4. **IN_VEHICLE match dropped to 57.3%** after pelt_min_size=10. Short car segments after PELT splitting have too few points for reliable features.
+1. **ON_FOOT → CAR misclassification**: 155/907 ON_FOOT trips predicted as CAR (17%). Still the largest absolute error count. GPS noise inflates acceleration features (ACC_STD) making walking look like stop-and-go driving.
+2. **ON_BICYCLE → CAR confusion**: 84/232 bike trips predicted CAR (36%). Worsened in GT-Run 12 (was 33%). Paris→Copenhagen transferability gap (cycling infrastructure, speeds). OSM cycling/walking features tried (Run 2026-12-05a) but not discriminative — cyclists don't follow cycleways closely, and OSM networks are fragmented.
+3. **ON_FOOT → SUBWAY: 70 trips (7.7%)** — walking near metro stations. Rule 0 is active but can't help when endpoints are genuinely within 500m of a station.
+4. ~~**IN_VEHICLE match dropped to 57.3%**~~: **IMPROVED** to 61.5% in GT-Run 12.
 5. **BUS Level 4 (Paris training)**: Trip-level exact dropped from 71.2% to 27.6%. Short segments lose the discriminative stopping pattern.
 6. ~~**SUBWAY OOF F1 dropped to 0.41**~~: **RESOLVED** (Run 2026-12-03a). Adding the SNCF Transilien/RER GTFS feed fixed SUBWAY F1 to 0.71, beating the student's 0.58. Root cause was missing rail station data.
 7. **Note on Level 3 comparison**: Original uses 80/20 split (10,637 test trips), modedetect uses OOF on 49,124 trips. OOF is a harder evaluation.
