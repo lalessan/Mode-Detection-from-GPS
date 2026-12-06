@@ -984,7 +984,7 @@ def main():
     model.config.col_speed_kmh = None  # compute from coords
     # Google Timeline has sparse GPS (~60s intervals), so lower PELT min segment
     # size to allow segmentation with fewer points (default 30 is for dense GPS)
-    model.config.pelt_min_size = 7
+    model.config.pelt_min_size = 10
 
     has_gtfs = model.config.gtfs_dir is not None
     has_osm = model.config.osm_routes_dir is not None or getattr(model.config, "osm_pbf_path", None) is not None
