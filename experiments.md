@@ -247,7 +247,49 @@ Feature importance: METRO_DIST_END_M #13 (10.9), METRO_DIST_START_M #17 (6.4).
 - **CAR→CAR slightly down** (-1.2%) — more stops in the BallTree means slightly more false proximity hits, but net effect is overwhelmingly positive.
 - Stop count changed from 54,848 to 53,208 (deduplication after adding str feed).
 
-**Verdict**: **CURRENT BEST.** Adding the missing GTFS feed was the single most impactful change. SUBWAY is no longer the weak point.
+**Verdict**: Adding the missing GTFS feed was the single most impactful change. SUBWAY is no longer the weak point.
+
+---
+
+## Run 2026-12-05a: OSM cycling/walking route matching features
+
+**Changes vs 2026-12-03a:**
+1. **Added cycling/walking OSM route matching** — same BallTree approach as transit routes. Uses `pyrosm.get_network("cycling"/"walking")` then filters to dedicated infrastructure only:
+   - Cycling: `highway=cycleway` OR `bicycle=designated` (568K → 27K ways)
+   - Walking: `highway in (footway, pedestrian, steps, path)` (860K → 415K ways)
+2. **New features**: `cycling_match_pct`, `walking_match_pct` (% of GPS points within 20m of infrastructure)
+3. **Route signals for PELT**: cycling/walking added as segmentation input channels (8 channels total, up from 6)
+
+**Diagnostic (diagnose_routes.py, 100 trips per mode):**
+
+| True mode | cycling_match_pct (median) | walking_match_pct (median) |
+|-----------|---------------------------|----------------------------|
+| BIKE | 0.054 | 0.086 |
+| WALKING | 0.000 | 0.141 |
+| BUS | 0.069 | 0.101 |
+| SUBWAY | 0.082 | 0.172 |
+| TRAMWAY | 0.072 | 0.123 |
+
+cycling_match_pct does not discriminate BIKE from other modes — cyclists use all roads, not just cycleways. walking_match_pct is slightly higher for WALKING but SUBWAY scores nearly as high (walking to/from stations). OSM networks are fragmented (many short disconnected segments), further reducing match rates.
+
+**Level 3 OOF (49,124 trips, 72 features):**
+
+| Mode | Run 03a (no cycling/walking) | This run | Delta |
+|------|------------------------------|----------|-------|
+| BIKE | 0.8469 | 0.8475 | +0.0006 |
+| BUS | 0.7323 | 0.7436 | +0.0113 |
+| CAR | 0.9616 | 0.9624 | +0.0008 |
+| SUBWAY | 0.7057 | 0.7083 | +0.0026 |
+| TRAIN | 0.8746 | 0.8733 | −0.0013 |
+| TRAMWAY | 0.8045 | 0.8055 | +0.0010 |
+| WALKING | 0.9277 | 0.9277 | +0.0000 |
+| **MACRO** | **0.8362** | **0.8383** | **+0.0021** |
+
+**Feature importance:** cycling_match_pct #41 (3.1), walking_match_pct #67 (2.0) — near bottom.
+
+**Level 4 (multi-modal):** Identical to Run 03a (ALL excl walk exact 77.9%, Jaccard 0.8256).
+
+**Verdict**: **CURRENT BEST** (marginal). Features add negligible signal in Paris due to dense/fragmented OSM infrastructure. Kept in model for potential benefit in other cities with sparser, better-mapped cycling networks.
 
 ---
 
@@ -590,7 +632,7 @@ Affected 2903 segment×mode combinations (many segments constrained for multiple
 ## Open issues
 
 1. **ON_FOOT → CAR misclassification**: 158/906 ON_FOOT trips predicted as CAR (17%). Still the largest absolute error count. GPS noise inflates acceleration features (ACC_STD) making walking look like stop-and-go driving.
-2. **ON_BICYCLE → CAR confusion**: 77/232 bike trips predicted CAR (33%). Paris→Copenhagen transferability gap (cycling infrastructure, speeds). OSM drive/walk/bike layers could help.
+2. **ON_BICYCLE → CAR confusion**: 77/232 bike trips predicted CAR (33%). Paris→Copenhagen transferability gap (cycling infrastructure, speeds). OSM cycling/walking features tried (Run 2026-12-05a) but not discriminative — cyclists don't follow cycleways closely, and OSM networks are fragmented.
 3. **ON_FOOT → SUBWAY: 76 trips (8.4%)** — walking near metro stations. Rule 0 is active but can't help when endpoints are genuinely within 500m of a station.
 4. **IN_VEHICLE match dropped to 57.3%** after pelt_min_size=10. Short car segments after PELT splitting have too few points for reliable features.
 5. **BUS Level 4 (Paris training)**: Trip-level exact dropped from 71.2% to 27.6%. Short segments lose the discriminative stopping pattern.
