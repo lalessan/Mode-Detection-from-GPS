@@ -76,11 +76,11 @@ def load_month(data_dir: Path, year: int, month: int) -> pd.DataFrame:
     df = pd.concat(chunks, ignore_index=True)
 
     # Column mapping
-    df.rename(columns={
+    df = df.rename(columns={
         "timestamp": "t",
         "horizontal_accuracy": "accuracy",
-    }, inplace=True)
-    df["t"] = pd.to_datetime(df["t"], errors="coerce")
+    })
+    df["t"] = pd.to_datetime(df["t"], unit="s", errors="coerce")
     df = df.dropna(subset=["t", "latitude", "longitude"])
 
     logger.info("  Loaded %d points, %d users", len(df), df["aid"].nunique())
