@@ -120,11 +120,10 @@ def find_feeds_with_stops_in_bbox(bbox: tuple, api_key: str) -> dict[str, int]:
         if not stops:
             break
         for stop in stops:
-            for fv in stop.get("feed_versions", []):
-                feed = fv.get("feed", {})
-                fid = feed.get("onestop_id")
-                if fid:
-                    feed_counts[fid] += 1
+            fv = stop.get("feed_version", {})
+            fid = fv.get("feed", {}).get("onestop_id")
+            if fid:
+                feed_counts[fid] += 1
         nxt = data.get("meta", {}).get("after")
         if not nxt:
             break
