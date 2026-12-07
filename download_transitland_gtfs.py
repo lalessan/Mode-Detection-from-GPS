@@ -106,16 +106,34 @@ def fetch_all_versions(feed_id: str, api_key: str,
                        latest_date: str = "2026-12") -> list[dict]:
     """Paginate through feed versions for a given feed.
 
-    Returns only versions whose service window overlaps [earliest_date, latest_date]
-    and isn't absurdly long (>5 years).
+    Fetches only the first page (100 versions). For feeds with many versions
+    (updated daily), 100 recent versions is more than enough to cover any
+    quarterly/monthly period. Returns only versions whose service window
+    overlaps [earliest_date, latest_date] and isn't absurdly long (>2 years).
     """
-    all_versions = []
     params = {"apikey": api_key, "limit": 100}
-    page = 0
 
-    while True:
-        page += 1
-        print(f"    Fetching versions page {page}...", end=" ", flush=True)
+    print(f"    Fetching versions...", end=" ", flush=True)
+    r = requests.get(f"{API}/feeds/{feed_id}/feed_versions",
+                     params=params, timeout=120)
+    r.raise_for_status()
+    data = r.json()
+    all_versions = data.get("feed_versions", [])
+    print(f"{len(all_versions)} versions", flush=True)
+
+    # If there are more pages AND we need older versions, fetch more
+    # (only if latest versions don't cover our earliest_date)
+    nxt = data.get("meta", {}).get("after")
+    oldest_service_start = min(
+        (v.get("earliest_calendar_date", "9999") for v in all_versions),
+        default="9999"
+    )
+    max_extra_pages = 4
+    extra = 0
+    while nxt and oldest_service_start > earliest_date and extra < max_extra_pages:
+        extra += 1
+        params["after"] = nxt
+        print(f"    Fetching versions page {extra + 1}...", end=" ", flush=True)
         r = requests.get(f"{API}/feeds/{feed_id}/feed_versions",
                          params=params, timeout=120)
         r.raise_for_status()
@@ -125,15 +143,11 @@ def fetch_all_versions(feed_id: str, api_key: str,
         if not batch:
             break
         all_versions.extend(batch)
-
-        # Stop if we've gone past our earliest target
-        if all(v.get("fetched_at", "") < earliest_date for v in batch):
-            break
-
+        oldest_service_start = min(
+            oldest_service_start,
+            min(v.get("earliest_calendar_date", "9999") for v in batch)
+        )
         nxt = data.get("meta", {}).get("after")
-        if not nxt:
-            break
-        params["after"] = nxt
         time.sleep(0.5)
 
     # Filter to versions whose service window overlaps our target range
@@ -146,10 +160,10 @@ def fetch_all_versions(feed_id: str, api_key: str,
             continue  # service ended before our range
         if v_start and v_start > latest_date:
             continue  # service starts after our range
-        # Skip absurdly long service windows (>5 years = likely bogus)
+        # Skip service windows >2 years (likely aggregated/bogus)
         try:
             span = (date.fromisoformat(v_end) - date.fromisoformat(v_start)).days
-            if span > 5 * 365:
+            if span > 2 * 365:
                 continue
         except (ValueError, TypeError):
             pass
