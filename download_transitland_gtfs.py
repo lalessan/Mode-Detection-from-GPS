@@ -99,20 +99,39 @@ def discover_feeds(bbox: tuple, api_key: str) -> list[dict]:
 
 
 
-def count_stops_in_bbox(feed_id: str, bbox: tuple, api_key: str) -> int:
-    """Count how many stops a feed has within the bbox (1 API call)."""
+def discover_operators(bbox: tuple, api_key: str) -> set[str]:
+    """Find feed onestop_ids that have operators within the bbox.
+
+    Uses the /operators endpoint which is geographically precise —
+    only returns operators with actual service in the area.
+    Returns set of associated feed onestop_ids.
+    """
     lat_min, lat_max, lon_min, lon_max = bbox
     bbox_str = f"{lon_min},{lat_min},{lon_max},{lat_max}"
-    try:
-        r = requests.get(f"{API}/stops", params={
-            "apikey": api_key, "bbox": bbox_str,
-            "served_by_feed_onestop_ids": feed_id, "limit": 100,
-        }, timeout=60)
+    feed_ids = set()
+    params = {"apikey": api_key, "limit": 100, "bbox": bbox_str}
+
+    page = 0
+    while True:
+        page += 1
+        r = requests.get(f"{API}/operators", params=params, timeout=120)
         r.raise_for_status()
-        return len(r.json().get("stops", []))
-    except Exception as e:
-        print(f"    Warning: stop count failed ({e}), keeping feed")
-        return 100  # keep on error
+        data = r.json()
+        operators = data.get("operators", [])
+        if not operators:
+            break
+        for op in operators:
+            for assoc_feed in op.get("feeds", []):
+                fid = assoc_feed.get("onestop_id")
+                if fid:
+                    feed_ids.add(fid)
+        nxt = data.get("meta", {}).get("after")
+        if not nxt:
+            break
+        params["after"] = nxt
+        time.sleep(0.3)
+
+    return feed_ids
 
 
 # ── Feed versions ───────────────────────────────────────────────────
@@ -382,22 +401,21 @@ def main():
     gtfs_feeds = [f for f in feeds if f.get("spec", "gtfs") in ("gtfs", "GTFS")]
     print(f"\n{len(gtfs_feeds)} GTFS feeds (excluding realtime)")
 
-    # Check which feeds actually have stops in the bbox
-    MIN_STOPS = 10
-    print(f"\nChecking which feeds have stops in the area...")
+    # Find which feeds have operators actually serving this area
+    print(f"\nChecking which feeds have operators in the area...")
+    operator_feed_ids = discover_operators(bbox, api_key)
+    print(f"  Operators reference {len(operator_feed_ids)} feeds: {operator_feed_ids}")
     relevant = []
     for f in gtfs_feeds:
         fid = f.get("onestop_id") or f.get("id")
         fname = f.get("name") or fid
-        n = count_stops_in_bbox(fid, bbox, api_key)
-        if n >= MIN_STOPS:
+        if fid in operator_feed_ids:
             relevant.append(f)
-            print(f"  keep  {fname}: {n}+ stops")
+            print(f"  keep  {fname}")
         else:
-            print(f"  skip  {fname}: {n} stops")
-        time.sleep(0.3)
+            print(f"  skip  {fname} (no operators in bbox)")
     gtfs_feeds = relevant
-    print(f"\n{len(gtfs_feeds)} feeds with significant coverage")
+    print(f"\n{len(gtfs_feeds)} feeds with operators in the area")
 
 
     if args.list_only:
