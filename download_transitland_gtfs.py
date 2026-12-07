@@ -335,7 +335,7 @@ def main():
 
     for feed in gtfs_feeds:
         feed_id = feed.get("onestop_id") or feed.get("id")
-        feed_name = feed.get("name", feed_id)
+        feed_name = feed.get("name") or feed_id
         # Sanitize name for filenames
         safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in feed_name)[:40]
 
