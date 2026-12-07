@@ -346,7 +346,7 @@ def thin_subsecond_points(df: pd.DataFrame,
                           min_interval_s: float = 5.0) -> pd.DataFrame:
     """Remove GPS points that are too close in time."""
     has_acc = "accuracy" in df.columns
-    keep_mask = np.ones(len(df), dtype=bool)
+    drop_indices = set()
 
     for _tk, grp in df.groupby("trip_key"):
         grp = grp.sort_values("timestamp")
@@ -362,14 +362,14 @@ def thin_subsecond_points(df: pd.DataFrame,
                     drop = i if acc[i] > acc[i + 1] else i + 1
                 else:
                     drop = i + 1
-                keep_mask[idx[drop]] = False
+                drop_indices.add(idx[drop])
             i += 1
 
-    n_dropped = (~keep_mask).sum()
-    if n_dropped > 0:
+    if drop_indices:
         logger.info("Temporal thinning: dropped %d points (%.1f%%)",
-                    n_dropped, 100 * n_dropped / len(df))
-    return df[keep_mask]
+                    len(drop_indices), 100 * len(drop_indices) / len(df))
+        return df.drop(index=drop_indices)
+    return df
 
 
 # ── Main pipeline ────────────────────────────────────────────────────
