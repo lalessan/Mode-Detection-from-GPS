@@ -63,8 +63,8 @@ def load_month(data_dir: Path, year: int, month: int) -> pd.DataFrame:
     chunks = []
     for f in files:
         try:
-            df = pd.read_csv(f, compression="gzip", usecols=USE_COLS,
-                             dtype={"aid": str})
+            df = pd.read_csv(f, compression="gzip", sep="\t",
+                             usecols=USE_COLS, dtype={"aid": str})
             chunks.append(df)
         except Exception as e:
             logger.warning("Failed to read %s: %s", f.name, e)
