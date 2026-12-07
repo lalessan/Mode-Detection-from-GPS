@@ -31,6 +31,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from tqdm import tqdm
 
 logging.basicConfig(
     level=logging.INFO,
@@ -61,7 +62,7 @@ def load_month(data_dir: Path, year: int, month: int) -> pd.DataFrame:
     logger.info("Loading %d files from %s/%02d ...", len(files), year, month)
 
     chunks = []
-    for f in files:
+    for f in tqdm(files, desc=f"Loading {year}/{month:02d}", unit="file"):
         try:
             df = pd.read_csv(f, compression="gzip", sep="\t",
                              usecols=USE_COLS, dtype={"aid": str})
@@ -396,10 +397,12 @@ def process_month(
 
     if n_infostop_workers > 1 and len(user_groups) > 1:
         with ProcessPoolExecutor(max_workers=n_infostop_workers) as pool:
-            tagged = list(pool.map(detect_stops_single_user, user_groups,
-                                   chunksize=max(1, len(user_groups) // (n_infostop_workers * 4))))
+            tagged = list(tqdm(
+                pool.map(detect_stops_single_user, user_groups,
+                         chunksize=max(1, len(user_groups) // (n_infostop_workers * 4))),
+                total=len(user_groups), desc="Infostop", unit="user"))
     else:
-        tagged = [detect_stops_single_user(g) for g in user_groups]
+        tagged = [detect_stops_single_user(g) for g in tqdm(user_groups, desc="Infostop", unit="user")]
 
     df = pd.concat(tagged, ignore_index=True)
 
@@ -433,7 +436,7 @@ def process_month(
     trips_df = thin_subsecond_points(trips_df, min_interval_s=5.0)
 
     # Recheck stationary trips after spike fix
-    for tk, grp in trips_df.groupby("trip_key"):
+    for tk, grp in tqdm(trips_df.groupby("trip_key"), desc="Stationary check", unit="trip"):
         lats, lons = grp["latitude"].values, grp["longitude"].values
         centroid_lat, centroid_lon = lats.mean(), lons.mean()
         dists = _haversine_m(lats, lons,
