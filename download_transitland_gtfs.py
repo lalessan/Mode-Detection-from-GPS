@@ -102,8 +102,13 @@ def discover_feeds(bbox: tuple, api_key: str) -> list[dict]:
 
 
 def fetch_all_versions(feed_id: str, api_key: str,
-                       earliest_date: str = "2022-01") -> list[dict]:
-    """Paginate through all feed versions for a given feed."""
+                       earliest_date: str = "2022-01",
+                       latest_date: str = "2026-12") -> list[dict]:
+    """Paginate through feed versions for a given feed.
+
+    Returns only versions whose service window overlaps [earliest_date, latest_date]
+    and isn't absurdly long (>5 years).
+    """
     all_versions = []
     params = {"apikey": api_key, "limit": 100}
     page = 0
@@ -131,7 +136,30 @@ def fetch_all_versions(feed_id: str, api_key: str,
         params["after"] = nxt
         time.sleep(0.5)
 
-    return all_versions
+    # Filter to versions whose service window overlaps our target range
+    filtered = []
+    for v in all_versions:
+        v_start = v.get("earliest_calendar_date", "")
+        v_end = v.get("latest_calendar_date", "")
+        # Keep if service window overlaps [earliest_date, latest_date]
+        if v_end and v_end < earliest_date:
+            continue  # service ended before our range
+        if v_start and v_start > latest_date:
+            continue  # service starts after our range
+        # Skip absurdly long service windows (>5 years = likely bogus)
+        try:
+            span = (date.fromisoformat(v_end) - date.fromisoformat(v_start)).days
+            if span > 5 * 365:
+                continue
+        except (ValueError, TypeError):
+            pass
+        filtered.append(v)
+
+    if len(filtered) < len(all_versions):
+        print(f"    Filtered {len(all_versions)} → {len(filtered)} versions "
+              f"(date range + sanity checks)")
+
+    return filtered
 
 
 # ── Version selection ───────────────────────────────────────────────
@@ -323,6 +351,7 @@ def main():
     gtfs_feeds = [f for f in feeds if f.get("spec", "gtfs") in ("gtfs", "GTFS")]
     print(f"\n{len(gtfs_feeds)} GTFS feeds (excluding realtime)")
 
+
     if args.list_only:
         return
 
@@ -344,7 +373,8 @@ def main():
         print(f"{'='*60}")
 
         versions = fetch_all_versions(feed_id, api_key,
-                                      earliest_date=args.start[:7])
+                                      earliest_date=args.start[:7],
+                                      latest_date=args.end[:7])
         print(f"  Total versions: {len(versions)}")
 
         if not versions:
