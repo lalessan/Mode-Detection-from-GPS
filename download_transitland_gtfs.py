@@ -99,39 +99,39 @@ def discover_feeds(bbox: tuple, api_key: str) -> list[dict]:
 
 
 
-def discover_operators(bbox: tuple, api_key: str) -> set[str]:
-    """Find feed onestop_ids that have operators within the bbox.
+def find_feeds_with_stops_in_bbox(bbox: tuple, api_key: str) -> dict[str, int]:
+    """Query actual stops in the bbox and count which feeds they belong to.
 
-    Uses the /operators endpoint which is geographically precise —
-    only returns operators with actual service in the area.
-    Returns set of associated feed onestop_ids.
+    Returns {feed_onestop_id: stop_count} for feeds with stops in the area.
     """
+    from collections import Counter
     lat_min, lat_max, lon_min, lon_max = bbox
     bbox_str = f"{lon_min},{lat_min},{lon_max},{lat_max}"
-    feed_ids = set()
+
+    feed_counts = Counter()
     params = {"apikey": api_key, "limit": 100, "bbox": bbox_str}
 
-    page = 0
-    while True:
-        page += 1
-        r = requests.get(f"{API}/operators", params=params, timeout=120)
+    # Fetch up to 500 stops to get a representative sample
+    for page in range(5):
+        r = requests.get(f"{API}/stops", params=params, timeout=120)
         r.raise_for_status()
         data = r.json()
-        operators = data.get("operators", [])
-        if not operators:
+        stops = data.get("stops", [])
+        if not stops:
             break
-        for op in operators:
-            for assoc_feed in op.get("feeds", []):
-                fid = assoc_feed.get("onestop_id")
+        for stop in stops:
+            for fv in stop.get("feed_versions", []):
+                feed = fv.get("feed", {})
+                fid = feed.get("onestop_id")
                 if fid:
-                    feed_ids.add(fid)
+                    feed_counts[fid] += 1
         nxt = data.get("meta", {}).get("after")
         if not nxt:
             break
         params["after"] = nxt
         time.sleep(0.3)
 
-    return feed_ids
+    return dict(feed_counts)
 
 
 # ── Feed versions ───────────────────────────────────────────────────
@@ -401,21 +401,25 @@ def main():
     gtfs_feeds = [f for f in feeds if f.get("spec", "gtfs") in ("gtfs", "GTFS")]
     print(f"\n{len(gtfs_feeds)} GTFS feeds (excluding realtime)")
 
-    # Find which feeds have operators actually serving this area
-    print(f"\nChecking which feeds have operators in the area...")
-    operator_feed_ids = discover_operators(bbox, api_key)
-    print(f"  Operators reference {len(operator_feed_ids)} feeds: {operator_feed_ids}")
+    # Find which feeds have actual stops located in the bbox
+    print(f"\nSampling stops in bbox to find relevant feeds...")
+    feed_stop_counts = find_feeds_with_stops_in_bbox(bbox, api_key)
+    for fid, cnt in sorted(feed_stop_counts.items(), key=lambda x: -x[1]):
+        print(f"  {fid}: {cnt} stops")
+
+    MIN_STOPS = 10
     relevant = []
     for f in gtfs_feeds:
         fid = f.get("onestop_id") or f.get("id")
         fname = f.get("name") or fid
-        if fid in operator_feed_ids:
+        cnt = feed_stop_counts.get(fid, 0)
+        if cnt >= MIN_STOPS:
             relevant.append(f)
-            print(f"  keep  {fname}")
+            print(f"  keep  {fname} ({cnt} stops)")
         else:
-            print(f"  skip  {fname} (no operators in bbox)")
+            print(f"  skip  {fname} ({cnt} stops)")
     gtfs_feeds = relevant
-    print(f"\n{len(gtfs_feeds)} feeds with operators in the area")
+    print(f"\n{len(gtfs_feeds)} feeds with ≥{MIN_STOPS} stops in the area")
 
 
     if args.list_only:
