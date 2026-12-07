@@ -98,6 +98,23 @@ def discover_feeds(bbox: tuple, api_key: str) -> list[dict]:
     return all_feeds
 
 
+
+def count_stops_in_bbox(feed_id: str, bbox: tuple, api_key: str) -> int:
+    """Count how many stops a feed has within the bbox (1 API call)."""
+    lat_min, lat_max, lon_min, lon_max = bbox
+    bbox_str = f"{lon_min},{lat_min},{lon_max},{lat_max}"
+    try:
+        r = requests.get(f"{API}/stops", params={
+            "apikey": api_key, "bbox": bbox_str,
+            "served_by_feed_onestop_ids": feed_id, "limit": 100,
+        }, timeout=60)
+        r.raise_for_status()
+        return len(r.json().get("stops", []))
+    except Exception as e:
+        print(f"    Warning: stop count failed ({e}), keeping feed")
+        return 100  # keep on error
+
+
 # ── Feed versions ───────────────────────────────────────────────────
 
 
@@ -364,6 +381,23 @@ def main():
     # Filter to GTFS feeds only (exclude GTFS-RT)
     gtfs_feeds = [f for f in feeds if f.get("spec", "gtfs") in ("gtfs", "GTFS")]
     print(f"\n{len(gtfs_feeds)} GTFS feeds (excluding realtime)")
+
+    # Check which feeds actually have stops in the bbox
+    MIN_STOPS = 10
+    print(f"\nChecking which feeds have stops in the area...")
+    relevant = []
+    for f in gtfs_feeds:
+        fid = f.get("onestop_id") or f.get("id")
+        fname = f.get("name") or fid
+        n = count_stops_in_bbox(fid, bbox, api_key)
+        if n >= MIN_STOPS:
+            relevant.append(f)
+            print(f"  keep  {fname}: {n}+ stops")
+        else:
+            print(f"  skip  {fname}: {n} stops")
+        time.sleep(0.3)
+    gtfs_feeds = relevant
+    print(f"\n{len(gtfs_feeds)} feeds with significant coverage")
 
 
     if args.list_only:
