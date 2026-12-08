@@ -144,6 +144,95 @@ MODE_COLORS = {
 }
 
 
+def _fix_gps_spikes(df, detour_ratio=2.5, min_detour_m=50.0):
+    """Fix GPS spikes by interpolating coordinates (same as predict_copenhagen.py)."""
+    from modedetect._geo import haversine_m as _hav
+
+    total_fixed = 0
+    results = []
+    for tk, grp in df.groupby("trip_key"):
+        grp = grp.sort_values("timestamp")
+        n = len(grp)
+        if n < 4:
+            results.append(grp)
+            continue
+
+        lats = grp["latitude"].values.copy()
+        lons = grp["longitude"].values.copy()
+        ts = grp["timestamp"].values
+        trip_fixed = 0
+
+        all_dists = _hav(lats[:-1], lons[:-1], lats[1:], lons[1:])
+        med_dist = np.median(all_dists) if len(all_dists) > 0 else 0
+        threshold = max(med_dist * detour_ratio, min_detour_m)
+        if len(all_dists) > 0 and all_dists[-1] > threshold:
+            lats[-1], lons[-1] = lats[-2], lons[-2]
+            trip_fixed += 1
+        if len(all_dists) > 0 and all_dists[0] > threshold:
+            lats[0], lons[0] = lats[1], lons[1]
+            trip_fixed += 1
+
+        for _ in range(3):
+            n_fixed = 0
+            for i in range(1, n - 1):
+                d_ab = _hav(np.array([lats[i-1]]), np.array([lons[i-1]]),
+                            np.array([lats[i]]), np.array([lons[i]]))[0]
+                d_bc = _hav(np.array([lats[i]]), np.array([lons[i]]),
+                            np.array([lats[i+1]]), np.array([lons[i+1]]))[0]
+                d_ac = _hav(np.array([lats[i-1]]), np.array([lons[i-1]]),
+                            np.array([lats[i+1]]), np.array([lons[i+1]]))[0]
+                detour = d_ab + d_bc - d_ac
+                if detour > min_detour_m and (d_ac < 1.0 or (d_ab + d_bc) / d_ac > detour_ratio):
+                    dt_before = max((ts[i].astype("int64") - ts[i-1].astype("int64")) / 1e9, 1e-3)
+                    dt_after = max((ts[i+1].astype("int64") - ts[i].astype("int64")) / 1e9, 1e-3)
+                    w = dt_before / (dt_before + dt_after)
+                    lats[i] = lats[i-1] + w * (lats[i+1] - lats[i-1])
+                    lons[i] = lons[i-1] + w * (lons[i+1] - lons[i-1])
+                    n_fixed += 1
+            if n_fixed == 0:
+                break
+            trip_fixed += n_fixed
+
+        if trip_fixed > 0:
+            total_fixed += trip_fixed
+        grp = grp.copy()
+        grp["latitude"] = lats
+        grp["longitude"] = lons
+        results.append(grp)
+
+    result = pd.concat(results)
+    print(f"  GPS spike fix: {total_fixed} points interpolated")
+    return result
+
+
+def _thin_subsecond_points(df, min_interval_s=5.0):
+    """Remove GPS points too close in time (same as predict_copenhagen.py)."""
+    has_acc = "accuracy" in df.columns
+    drop_indices = set()
+
+    for _tk, grp in df.groupby("trip_key"):
+        grp = grp.sort_values("timestamp")
+        idx = grp.index.values
+        ts = grp["timestamp"].values
+        acc = grp["accuracy"].values if has_acc else None
+
+        i = 0
+        while i < len(idx) - 1:
+            dt = (ts[i + 1] - ts[i]) / np.timedelta64(1, "s")
+            if dt < min_interval_s:
+                if acc is not None:
+                    drop = i if acc[i] > acc[i + 1] else i + 1
+                else:
+                    drop = i + 1
+                drop_indices.add(idx[drop])
+            i += 1
+
+    if drop_indices:
+        print(f"  Temporal thinning: dropped {len(drop_indices)} points ({100*len(drop_indices)/len(df):.1f}%)")
+        return df.drop(index=drop_indices)
+    return df
+
+
 def predict_trips(user_results, model_path, gtfs_dir=None, osm_dir=None):
     """Run modedetect on all trips across all users.
 
@@ -191,7 +280,28 @@ def predict_trips(user_results, model_path, gtfs_dir=None, osm_dir=None):
 
     gps = pd.concat(all_trips, ignore_index=True)
     n_trips = gps["trip_key"].nunique()
-    print(f"Predicting {n_trips} trips ({len(gps)} points)...")
+    n_before = len(gps)
+
+    # GPS cleaning (same as predict_copenhagen / predict_google_timeline)
+    gps = _fix_gps_spikes(gps)
+    gps = _thin_subsecond_points(gps, min_interval_s=5.0)
+
+    # Stationary recheck after spike fix
+    from modedetect._geo import haversine_m as _hav
+    drop_keys = set()
+    for tk, grp in gps.groupby("trip_key"):
+        lats, lons = grp["latitude"].values, grp["longitude"].values
+        clat, clon = lats.mean(), lons.mean()
+        dists = _hav(lats, lons, np.full_like(lats, clat), np.full_like(lons, clon))
+        if dists.max() < 150:
+            drop_keys.add(tk)
+    if drop_keys:
+        print(f"  Dropped {len(drop_keys)} newly-stationary trips after spike fix")
+        gps = gps[~gps["trip_key"].isin(drop_keys)]
+
+    n_trips_after = gps["trip_key"].nunique()
+    print(f"Cleaning: {n_before} pts → {len(gps)} pts, {n_trips} → {n_trips_after} trips")
+    print(f"Predicting {n_trips_after} trips ({len(gps)} points)...")
 
     try:
         proba = model.predict_proba(gps, segment=True)
