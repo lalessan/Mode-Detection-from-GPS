@@ -496,13 +496,18 @@ def predict_trips(user_results, model_path, gtfs_dir=None, osm_dir=None,
                   f"{mode_stats['dur_min'].median():>7.1f} "
                   f"{mode_stats['med_dt'].median():>6.1f}")
 
-        return trip_modes, point_preds
+        # Build cleaned trip coords: trip_key -> DataFrame with lat/lon/timestamp
+        cleaned_trips = {}
+        for tk, grp in gps.groupby("trip_key"):
+            cleaned_trips[tk] = grp.sort_values("timestamp")
+
+        return trip_modes, point_preds, cleaned_trips
 
     except Exception as e:
         print(f"Prediction failed: {e}")
         import traceback
         traceback.print_exc()
-        return {}, {}
+        return {}, {}, {}
 
 
 def _add_mode_legend(m):
@@ -530,7 +535,7 @@ def _add_mode_legend(m):
     m.get_root().add_child(macro)
 
 
-def make_overview_map(user_results, out_path, trip_modes=None):
+def make_overview_map(user_results, out_path, trip_modes=None, cleaned_trips=None):
     """One map with all users' trips as colored lines, stops as gray dots."""
     m = folium.Map(
         location=[55.68, 12.57], zoom_start=12,
@@ -564,15 +569,18 @@ def make_overview_map(user_results, out_path, trip_modes=None):
                 radius=3, color="gray", fill=True, fill_opacity=0.3,
             ).add_to(fg_stops)
 
-        # Trips as lines
+        # Trips as lines (use cleaned coords if available)
         unique_trips = set(trip_ids[trip_ids >= 0])
         for tid in unique_trips:
-            mask = trip_ids == tid
-            trip_df = udf[mask]
+            tk = f"{uid}_trip_{tid}"
+            if cleaned_trips and tk in cleaned_trips:
+                trip_df = cleaned_trips[tk]
+            else:
+                mask = trip_ids == tid
+                trip_df = udf[mask]
             if len(trip_df) < 2:
                 continue
             coords = list(zip(trip_df["latitude"], trip_df["longitude"]))
-            tk = f"{uid}_trip_{tid}"
             if trip_modes and tk in trip_modes:
                 mode, conf = trip_modes[tk]
                 tc = MODE_COLORS.get(mode, c)
@@ -594,7 +602,8 @@ def make_overview_map(user_results, out_path, trip_modes=None):
     print(f"Overview: {len(user_results)} users, {n_trips_total} trips → {out_path}")
 
 
-def make_user_map(uid, udf, labels, out_path, user_idx, trip_modes=None, point_preds=None):
+def make_user_map(uid, udf, labels, out_path, user_idx, trip_modes=None, point_preds=None,
+                   cleaned_trips=None):
     """Per-user map with time slider using point index for even stepping."""
     udf = udf.reset_index(drop=True)
     is_move = labels == -1
@@ -632,11 +641,15 @@ def make_user_map(uid, udf, labels, out_path, user_idx, trip_modes=None, point_p
             trip_color_map[tid] = trip_colors[i % len(trip_colors)]
             trip_mode_map[tid] = "unknown"
 
-    # Static trip lines
+    # Static trip lines (use cleaned coords if available)
     fg_trips = folium.FeatureGroup(name=f"Trip lines ({n_trips} trips)", show=True)
     for tid in unique_trips:
-        mask = trip_ids == tid
-        trip_df = udf[mask]
+        tk = f"{uid}_trip_{tid}"
+        if cleaned_trips and tk in cleaned_trips:
+            trip_df = cleaned_trips[tk]
+        else:
+            mask = trip_ids == tid
+            trip_df = udf[mask]
         if len(trip_df) < 2:
             continue
         coords = list(zip(trip_df["latitude"], trip_df["longitude"]))
@@ -647,12 +660,38 @@ def make_user_map(uid, udf, labels, out_path, user_idx, trip_modes=None, point_p
         ).add_to(fg_trips)
     fg_trips.add_to(m)
 
+    # Build lookup of cleaned points for time slider
+    # For each trip, map original row indices to cleaned lat/lon
+    cleaned_point_set = set()  # indices of original points removed by cleaning
+    cleaned_coords = {}  # original_index -> (lat, lon) after spike fix
+    if cleaned_trips:
+        for tid in unique_trips:
+            tk = f"{uid}_trip_{tid}"
+            orig_mask = trip_ids == tid
+            orig_indices = np.where(orig_mask)[0]
+            if tk in cleaned_trips:
+                ct = cleaned_trips[tk]
+                # Cleaned trip has fewer points — mark removed ones
+                # We can't perfectly map back, so use the cleaned trip for lines
+                # and skip removed points from the slider
+                cleaned_ts = set(ct["timestamp"].values)
+                for oi in orig_indices:
+                    t_val = udf.iloc[oi]["t"]
+                    if t_val not in cleaned_ts:
+                        cleaned_point_set.add(oi)
+
     # Time slider with fake timestamps (1 second per point for even stepping)
     base_time = pd.Timestamp("2023-01-01")
     features = []
+    step = 0
     for i in range(len(udf)):
+        # Skip points removed by cleaning
+        if i in cleaned_point_set:
+            continue
+
         row = udf.iloc[i]
-        fake_time = (base_time + pd.Timedelta(seconds=i)).isoformat()
+        fake_time = (base_time + pd.Timedelta(seconds=step)).isoformat()
+        step += 1
         real_time = row["t"].strftime("%Y-%m-%d %H:%M:%S")
 
         if is_move[i] and trip_ids[i] >= 0:
@@ -670,7 +709,7 @@ def make_user_map(uid, udf, labels, out_path, user_idx, trip_modes=None, point_p
             "geometry": {"type": "Point", "coordinates": [row["longitude"], row["latitude"]]},
             "properties": {
                 "time": fake_time,
-                "popup": f"{real_time} {label} acc={row['horizontal_accuracy']}",
+                "popup": f"{real_time} {label} acc={row.get('horizontal_accuracy', '?')}",
                 "icon": "circle",
                 "iconstyle": {
                     "fillColor": color, "fillOpacity": 0.8,
@@ -744,10 +783,10 @@ def main():
         print(f"... and {len(user_results) - 20} more")
 
     # Mode detection
-    trip_modes, point_preds = {}, {}
+    trip_modes, point_preds, cleaned_trips = {}, {}, {}
     if args.model:
         from pathlib import Path
-        trip_modes, point_preds = predict_trips(
+        trip_modes, point_preds, cleaned_trips = predict_trips(
             user_results, Path(args.model),
             gtfs_dir=args.gtfs_dir, osm_dir=args.osm_dir,
             year=args.year, month=args.month,
@@ -755,7 +794,7 @@ def main():
 
     # Overview map
     make_overview_map(user_results, os.path.join(args.out_dir, "overview.html"),
-                      trip_modes=trip_modes)
+                      trip_modes=trip_modes, cleaned_trips=cleaned_trips)
 
     # Per-user maps (only for users with trips)
     n_with_trips = 0
@@ -766,7 +805,8 @@ def main():
         if n_trips > 0:
             out_path = os.path.join(args.out_dir, f"user_{i:03d}.html")
             make_user_map(uid, udf, labels, out_path, i,
-                          trip_modes=trip_modes, point_preds=point_preds)
+                          trip_modes=trip_modes, point_preds=point_preds,
+                          cleaned_trips=cleaned_trips)
             n_with_trips += 1
 
     print(f"\nDone: {n_with_trips} user maps with trips saved to {args.out_dir}/")
