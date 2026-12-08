@@ -88,7 +88,13 @@ def load_predictions(input_path: Path) -> pd.DataFrame:
 
 
 def compute_trip_stats(df: pd.DataFrame) -> pd.DataFrame:
-    """Compute per-trip statistics from point-level predictions."""
+    """Compute per-segment statistics from point-level predictions.
+
+    Groups by (aid, trip_id, segment, predicted_mode) so each contiguous
+    segment gets its own row with speed/distance computed only from that
+    segment's points.  This avoids blending walking and car speeds within
+    a single multi-modal trip.
+    """
     from modedetect._geo import haversine_m
 
     trips = df[df["state"] == "move"].copy()
@@ -96,11 +102,20 @@ def compute_trip_stats(df: pd.DataFrame) -> pd.DataFrame:
         raise ValueError("No predictions found in data")
 
     trips = trips.dropna(subset=["predicted_mode", "trip_id"])
+
+    # Need segment column; if missing, treat whole trip as one segment
+    if "segment" not in trips.columns or trips["segment"].isna().all():
+        trips["segment"] = 0
+
     trips["trip_key"] = trips["aid"].astype(str) + "_" + trips["trip_id"].astype(int).astype(str)
+    trips["seg_key"] = trips["trip_key"] + "_s" + trips["segment"].astype(int).astype(str)
 
     stats = []
-    for tk, grp in trips.groupby("trip_key"):
+    for sk, grp in trips.groupby("seg_key", sort=False):
         grp = grp.sort_values("t")
+        if len(grp) < 2:
+            continue
+
         lats, lons = grp["latitude"].values, grp["longitude"].values
         ts = grp["t"].values
 
@@ -111,22 +126,29 @@ def compute_trip_stats(df: pd.DataFrame) -> pd.DataFrame:
         # Duration
         dt_s = np.diff(ts).astype("timedelta64[s]").astype(float)
         duration_min = dt_s.sum() / 60
+        if duration_min <= 0:
+            continue
 
         # Speed
-        speeds = np.where(dt_s > 0, seg_dists / dt_s * 3.6, 0)
-        med_speed = np.median(speeds) if len(speeds) > 0 else 0
+        valid = dt_s > 0
+        if valid.any():
+            speeds = seg_dists[valid] / dt_s[valid] * 3.6
+            med_speed = np.median(speeds)
+        else:
+            continue
 
-        # Dominant mode
-        mode = grp["predicted_mode"].mode().iloc[0]
+        # Mode (all points in a segment have the same predicted_mode)
+        mode = grp["predicted_mode"].iloc[0]
 
         # Hour of departure
         dep_hour = pd.Timestamp(ts[0]).hour
 
         # Day of week
-        dep_dow = pd.Timestamp(ts[0]).dayofweek  # 0=Mon, 6=Sun
+        dep_dow = pd.Timestamp(ts[0]).day_of_week  # 0=Mon, 6=Sun
 
         stats.append({
-            "trip_key": tk,
+            "trip_key": grp["trip_key"].iloc[0],
+            "seg_key": sk,
             "aid": grp["aid"].iloc[0],
             "mode": mode,
             "tu_mode": map_to_tu_mode(mode),
