@@ -663,11 +663,15 @@ def process_month(
             on=["trip_key", "segment"], how="left",
         )
 
-        # Map back to original df via trip_key + timestamp
-        pred_map = seg_preds.set_index(["trip_key", "timestamp"])[
+        # Map back to original df via timestamp.
+        # The model may split trip_keys at gaps (e.g. "key__0", "key__1"),
+        # so we match on timestamp alone after restricting to move points.
+        pred_map = seg_preds.set_index("timestamp")[
             ["segment", "predicted_mode", "confidence"]
         ]
-        trips_idx = trips_df.set_index(["trip_key", "timestamp"]).index
+        # Deduplicate: if two split-trips share a timestamp, keep the one with a prediction
+        pred_map = pred_map[~pred_map.index.duplicated(keep="first")]
+        trips_idx = trips_df.set_index("timestamp").index
         matched = pred_map.reindex(trips_idx)
 
         # Convert to numpy to avoid ArrowStringArray vs float64 dtype clash
