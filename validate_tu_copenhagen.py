@@ -122,6 +122,9 @@ def compute_trip_stats(df: pd.DataFrame) -> pd.DataFrame:
         # Hour of departure
         dep_hour = pd.Timestamp(ts[0]).hour
 
+        # Day of week
+        dep_dow = pd.Timestamp(ts[0]).dayofweek  # 0=Mon, 6=Sun
+
         stats.append({
             "trip_key": tk,
             "aid": grp["aid"].iloc[0],
@@ -131,6 +134,9 @@ def compute_trip_stats(df: pd.DataFrame) -> pd.DataFrame:
             "duration_min": duration_min,
             "med_speed_kmh": med_speed,
             "dep_hour": dep_hour,
+            "dep_dow": dep_dow,
+            "start_lat": lats[0], "start_lon": lons[0],
+            "end_lat": lats[-1], "end_lon": lons[-1],
             "n_points": len(grp),
         })
 
@@ -348,6 +354,214 @@ def plot_distance_by_mode_boxplot(trip_stats: pd.DataFrame, out_dir: Path):
     plt.close(fig)
 
 
+def plot_day_of_week(trip_stats: pd.DataFrame, out_dir: Path):
+    """Plot normalized mode share by day of week."""
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 6))
+    fig.suptitle("Day of week patterns", fontsize=14, fontweight="bold")
+
+    days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    colors = {"WALKING": "#f58231", "BIKE": "#4363d8", "CAR": "#3cb44b", "COLLECTIVE": "#911eb4"}
+
+    # Left: normalized trip count per mode per day
+    for mode in ["WALKING", "BIKE", "CAR", "COLLECTIVE"]:
+        mode_trips = trip_stats[trip_stats["tu_mode"] == mode]
+        if len(mode_trips) < 10:
+            continue
+        counts = mode_trips.groupby("dep_dow").size().reindex(range(7), fill_value=0)
+        pct = counts / counts.sum()
+        ax1.plot(range(7), pct, label=f"{mode} (n={len(mode_trips)})",
+                color=colors.get(mode, "gray"), linewidth=2, marker="o", markersize=5)
+
+    ax1.set_xticks(range(7))
+    ax1.set_xticklabels(days)
+    ax1.set_ylabel("Share of trips (within mode)")
+    ax1.set_title("Trip share by day (normalized per mode)")
+    ax1.legend(fontsize=9)
+    ax1.grid(True, alpha=0.3)
+    ax1.axvline(4.5, color="gray", linestyle="--", alpha=0.5)
+    ax1.text(5.5, ax1.get_ylim()[1] * 0.95, "Weekend", ha="center", fontsize=9, color="gray")
+
+    # Right: mode share per day (how does the mix change)
+    for mode in ["WALKING", "BIKE", "CAR", "COLLECTIVE"]:
+        shares = []
+        for d in range(7):
+            day_trips = trip_stats[trip_stats["dep_dow"] == d]
+            if len(day_trips) == 0:
+                shares.append(0)
+            else:
+                shares.append(len(day_trips[day_trips["tu_mode"] == mode]) / len(day_trips))
+        ax2.plot(range(7), shares, label=mode, color=colors.get(mode, "gray"),
+                linewidth=2, marker="o", markersize=5)
+
+    ax2.set_xticks(range(7))
+    ax2.set_xticklabels(days)
+    ax2.set_ylabel("Mode share")
+    ax2.set_title("Mode share by day of week")
+    ax2.legend(fontsize=9)
+    ax2.grid(True, alpha=0.3)
+    ax2.axvline(4.5, color="gray", linestyle="--", alpha=0.5)
+
+    plt.tight_layout()
+    out_path = out_dir / "validation_day_of_week.png"
+    fig.savefig(out_path, dpi=150, bbox_inches="tight")
+    print(f"  Saved {out_path}")
+    plt.close(fig)
+
+
+def plot_duration_by_mode(trip_stats: pd.DataFrame, out_dir: Path):
+    """Plot trip duration distributions per mode."""
+    fig, ax = plt.subplots(figsize=(10, 6))
+    fig.suptitle("Trip duration by predicted mode", fontsize=14, fontweight="bold")
+
+    modes_order = ["WALKING", "BIKE", "CAR", "BUS", "SUBWAY", "TRAIN"]
+    mode_data = []
+    mode_labels = []
+    colors_map = {"WALKING": "#f58231", "BIKE": "#4363d8", "CAR": "#3cb44b",
+                  "BUS": "#e6194b", "SUBWAY": "#911eb4", "TRAIN": "#42d4f4"}
+
+    for m in modes_order:
+        d = trip_stats[trip_stats["mode"] == m]["duration_min"]
+        if len(d) > 5:
+            mode_data.append(d.values)
+            mode_labels.append(f"{m}\n(n={len(d)})")
+
+    if not mode_data:
+        plt.close(fig)
+        return
+
+    bp = ax.boxplot(mode_data, labels=mode_labels, patch_artist=True, showfliers=False)
+    for i, label in enumerate(mode_labels):
+        actual_m = label.split("\n")[0]
+        bp["boxes"][i].set_facecolor(colors_map.get(actual_m, "gray"))
+        bp["boxes"][i].set_alpha(0.6)
+
+    ax.set_ylabel("Trip duration (minutes)")
+    ax.grid(True, alpha=0.3, axis="y")
+
+    plt.tight_layout()
+    out_path = out_dir / "validation_duration_by_mode.png"
+    fig.savefig(out_path, dpi=150, bbox_inches="tight")
+    print(f"  Saved {out_path}")
+    plt.close(fig)
+
+
+def plot_speed_vs_distance(trip_stats: pd.DataFrame, out_dir: Path):
+    """Scatter plot of speed vs distance, colored by mode."""
+    fig, ax = plt.subplots(figsize=(12, 8))
+    fig.suptitle("Speed vs distance by predicted mode", fontsize=14, fontweight="bold")
+
+    colors_map = {"WALKING": "#f58231", "BIKE": "#4363d8", "CAR": "#3cb44b",
+                  "BUS": "#e6194b", "SUBWAY": "#911eb4", "TRAIN": "#42d4f4"}
+
+    for mode in ["WALKING", "BIKE", "CAR", "BUS", "SUBWAY", "TRAIN"]:
+        d = trip_stats[trip_stats["mode"] == mode]
+        if len(d) < 5:
+            continue
+        ax.scatter(d["dist_km"], d["med_speed_kmh"], alpha=0.3, s=10,
+                  color=colors_map.get(mode, "gray"), label=f"{mode} (n={len(d)})")
+
+    ax.set_xlabel("Trip distance (km)")
+    ax.set_ylabel("Median speed (km/h)")
+    ax.set_xscale("log")
+    ax.legend(markerscale=3)
+    ax.grid(True, alpha=0.3)
+    ax.set_xlim(0.1, 200)
+    ax.set_ylim(0, 120)
+
+    # Add reference zones
+    ax.axhspan(3, 7, alpha=0.05, color="#f58231", label="_walk zone")
+    ax.axhspan(12, 25, alpha=0.05, color="#4363d8", label="_bike zone")
+    ax.axhspan(30, 80, alpha=0.05, color="#3cb44b", label="_car zone")
+    ax.text(0.12, 5, "Walk zone", fontsize=8, color="#f58231", alpha=0.7)
+    ax.text(0.12, 18, "Bike zone", fontsize=8, color="#4363d8", alpha=0.7)
+    ax.text(0.12, 50, "Car zone", fontsize=8, color="#3cb44b", alpha=0.7)
+
+    plt.tight_layout()
+    out_path = out_dir / "validation_speed_vs_distance.png"
+    fig.savefig(out_path, dpi=150, bbox_inches="tight")
+    print(f"  Saved {out_path}")
+    plt.close(fig)
+
+
+def plot_transit_endpoints(trip_stats: pd.DataFrame, out_dir: Path,
+                           gtfs_dir: Path | None = None):
+    """Plot start/end points of SUBWAY/TRAIN trips on a map.
+
+    If gtfs_dir is provided, overlays actual station locations.
+    """
+    try:
+        import folium
+    except ImportError:
+        print("  Skipping transit endpoint map (folium not installed)")
+        return
+
+    transit_trips = trip_stats[trip_stats["mode"].isin(["SUBWAY", "TRAIN", "BUS"])]
+    if len(transit_trips) < 5:
+        print("  Skipping transit endpoint map (too few transit trips)")
+        return
+
+    m = folium.Map(
+        location=[55.68, 12.57], zoom_start=12,
+        tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}",
+        attr="Esri",
+    )
+
+    mode_colors = {"SUBWAY": "#911eb4", "TRAIN": "#42d4f4", "BUS": "#e6194b"}
+
+    for mode in ["SUBWAY", "TRAIN", "BUS"]:
+        mode_trips = transit_trips[transit_trips["mode"] == mode]
+        if len(mode_trips) == 0:
+            continue
+        fg = folium.FeatureGroup(name=f"{mode} endpoints (n={len(mode_trips)})")
+        for _, row in mode_trips.iterrows():
+            folium.CircleMarker(
+                [row["start_lat"], row["start_lon"]], radius=4,
+                color=mode_colors[mode], fill=True, fill_opacity=0.6,
+                popup=f"{mode} start: {row['dist_km']:.1f}km",
+            ).add_to(fg)
+            folium.CircleMarker(
+                [row["end_lat"], row["end_lon"]], radius=4,
+                color=mode_colors[mode], fill=True, fill_opacity=0.3,
+                popup=f"{mode} end: {row['dist_km']:.1f}km",
+            ).add_to(fg)
+        fg.add_to(m)
+
+    # Overlay GTFS stations if available
+    if gtfs_dir:
+        try:
+            from modedetect.features.stops import load_gtfs_stops
+            stops = load_gtfs_stops(gtfs_dir)
+            metro_stops = stops[stops["route_type_set"].apply(lambda s: 1 in s if isinstance(s, set) else False)]
+            rail_stops = stops[stops["route_type_set"].apply(lambda s: 2 in s if isinstance(s, set) else False)]
+
+            if len(metro_stops) > 0:
+                fg_metro = folium.FeatureGroup(name=f"Metro stations ({len(metro_stops)})", show=True)
+                for _, row in metro_stops.iterrows():
+                    folium.CircleMarker(
+                        [row["stop_lat"], row["stop_lon"]], radius=8,
+                        color="#911eb4", fill=False, weight=2,
+                        popup=row.get("stop_name", "Metro"),
+                    ).add_to(fg_metro)
+                fg_metro.add_to(m)
+
+            if len(rail_stops) > 0:
+                fg_rail = folium.FeatureGroup(name=f"Rail stations ({len(rail_stops)})", show=True)
+                for _, row in rail_stops.iterrows():
+                    folium.CircleMarker(
+                        [row["stop_lat"], row["stop_lon"]], radius=8,
+                        color="#42d4f4", fill=False, weight=2,
+                        popup=row.get("stop_name", "Rail"),
+                    ).add_to(fg_rail)
+                fg_rail.add_to(m)
+        except Exception as e:
+            print(f"  Could not load GTFS stations: {e}")
+
+    folium.LayerControl(collapsed=False).add_to(m)
+    out_path = out_dir / "validation_transit_endpoints.html"
+    m.save(str(out_path))
+    print(f"  Saved {out_path}")
+
+
 def print_summary_table(trip_stats: pd.DataFrame):
     """Print summary comparison table."""
     print("\n" + "=" * 80)
@@ -405,6 +619,8 @@ def main():
                         help="Parquet file or directory with predictions")
     parser.add_argument("--out-dir", default="validation_tu",
                         help="Output directory for plots (default: validation_tu)")
+    parser.add_argument("--gtfs-dir", default=None,
+                        help="GTFS directory for transit endpoint station overlay")
     args = parser.parse_args()
 
     input_path = Path(args.input)
@@ -429,6 +645,11 @@ def main():
     plot_temporal_patterns(trip_stats, out_dir)
     plot_speed_distributions(trip_stats, out_dir)
     plot_distance_by_mode_boxplot(trip_stats, out_dir)
+    plot_day_of_week(trip_stats, out_dir)
+    plot_duration_by_mode(trip_stats, out_dir)
+    plot_speed_vs_distance(trip_stats, out_dir)
+    plot_transit_endpoints(trip_stats, out_dir,
+                           gtfs_dir=Path(args.gtfs_dir) if args.gtfs_dir else None)
 
     # Save trip stats for further analysis
     stats_path = out_dir / "trip_stats.parquet"

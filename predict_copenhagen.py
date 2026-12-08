@@ -677,7 +677,7 @@ def process_month(
         df.loc[trips_df.index, "confidence"] = matched["confidence"].to_numpy(dtype=float)
 
         n_classified = matched["predicted_mode"].notna().sum()
-        logger.info("  Classified %d/%d move points", n_classified, move_mask.sum())
+        logger.info("  Classified %d/%d move points", n_classified, len(trips_df))
 
         mode_counts = matched["predicted_mode"].value_counts()
         for mode, count in mode_counts.head(7).items():
