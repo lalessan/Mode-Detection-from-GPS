@@ -148,15 +148,31 @@ def make_user_map(uid, udf, labels, out_path, user_idx):
         attr="Esri",
     )
 
+    # Color palette for trips
+    trip_colors = [
+        "#e6194b", "#3cb44b", "#4363d8", "#f58231", "#911eb4",
+        "#42d4f4", "#f032e6", "#bfef45", "#fabed4", "#469990",
+        "#dcbeff", "#9A6324", "#800000", "#aaffc3", "#808000",
+        "#000075", "#a9a9a9",
+    ]
+
+    # Map trip_id -> color
+    unique_trips = sorted(set(trip_ids[trip_ids >= 0]))
+    trip_color_map = {tid: trip_colors[i % len(trip_colors)] for i, tid in enumerate(unique_trips)}
+
     # Static trip lines
     fg_trips = folium.FeatureGroup(name=f"Trip lines ({n_trips} trips)", show=True)
-    for tid in set(trip_ids[trip_ids >= 0]):
+    for tid in unique_trips:
         mask = trip_ids == tid
         trip_df = udf[mask]
         if len(trip_df) < 2:
             continue
         coords = list(zip(trip_df["latitude"], trip_df["longitude"]))
-        folium.PolyLine(coords, color="blue", weight=3, opacity=0.6).add_to(fg_trips)
+        tc = trip_color_map[tid]
+        folium.PolyLine(
+            coords, color=tc, weight=4, opacity=0.7,
+            popup=f"Trip {tid} ({len(trip_df)} pts)",
+        ).add_to(fg_trips)
     fg_trips.add_to(m)
 
     # Time slider with fake timestamps (1 second per point for even stepping)
@@ -168,10 +184,10 @@ def make_user_map(uid, udf, labels, out_path, user_idx):
         real_time = row["t"].strftime("%Y-%m-%d %H:%M:%S")
 
         if is_move[i]:
-            color = "blue"
+            color = trip_color_map.get(trip_ids[i], "blue")
             label = f"Trip {trip_ids[i]}"
         else:
-            color = "red"
+            color = "gray"
             label = f"Stop {labels[i]}"
 
         features.append({
