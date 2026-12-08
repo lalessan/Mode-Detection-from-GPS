@@ -130,7 +130,115 @@ def assign_trips(labels, timestamps, latitudes, longitudes,
     return trip_ids
 
 
-def make_overview_map(user_results, out_path):
+MODE_COLORS = {
+    "BUS": "#e6194b",
+    "CAR": "#3cb44b",
+    "BIKE": "#4363d8",
+    "WALKING": "#f58231",
+    "SUBWAY": "#911eb4",
+    "TRAIN": "#42d4f4",
+    "TRAMWAY": "#f032e6",
+    "ON_FOOT": "#f58231",
+    "ON_BICYCLE": "#4363d8",
+    "IN_VEHICLE": "#3cb44b",
+}
+
+
+def predict_trips(user_results, model_path, gtfs_dir=None, osm_dir=None):
+    """Run modedetect on all trips across all users.
+
+    Returns dict: (uid, trip_id) -> predicted_mode
+    """
+    from modedetect import ModeDetector, ModeDetectConfig
+
+    print(f"\nLoading model: {model_path}")
+    model = ModeDetector.load(model_path)
+    model.config.col_latitude = "latitude"
+    model.config.col_longitude = "longitude"
+    model.config.col_timestamp = "timestamp"
+    model.config.col_trip_key = "trip_key"
+    model.config.col_speed_kmh = None
+    model.config.postprocess_enabled = True
+    model.config.pelt_min_size = 10
+
+    if gtfs_dir:
+        from pathlib import Path
+        model.config = ModeDetectConfig(
+            **{**model.config.__dict__, "gtfs_dir": Path(gtfs_dir)}
+        )
+    if osm_dir:
+        from pathlib import Path
+        model.config = ModeDetectConfig(
+            **{**model.config.__dict__, "osm_routes_dir": Path(osm_dir)}
+        )
+
+    # Collect all trips into one DataFrame
+    all_trips = []
+    for uid, udf, labels in user_results:
+        udf = udf.reset_index(drop=True)
+        ts_arr = (udf["t"] - pd.Timestamp("1970-01-01")).dt.total_seconds().values
+        trip_ids = assign_trips(labels, ts_arr, udf["latitude"].values, udf["longitude"].values)
+        for tid in set(trip_ids[trip_ids >= 0]):
+            mask = trip_ids == tid
+            trip_df = udf[mask].copy()
+            trip_df["trip_key"] = f"{uid}_trip_{tid}"
+            trip_df["timestamp"] = trip_df["t"]
+            all_trips.append(trip_df[["trip_key", "timestamp", "latitude", "longitude"]])
+
+    if not all_trips:
+        print("No trips to predict")
+        return {}
+
+    gps = pd.concat(all_trips, ignore_index=True)
+    n_trips = gps["trip_key"].nunique()
+    print(f"Predicting {n_trips} trips ({len(gps)} points)...")
+
+    try:
+        proba = model.predict_proba(gps, segment=True)
+        proba_cols = [c for c in proba.columns if c not in ("trip_key", "segment")]
+        proba["predicted_mode"] = proba[proba_cols].idxmax(axis=1)
+        proba["confidence"] = proba[proba_cols].max(axis=1)
+
+        # Get dominant mode per trip (most common across segments)
+        seg_gps = model.segmented_gps()
+        seg_preds = seg_gps[["trip_key", "segment"]].drop_duplicates().merge(
+            proba[["trip_key", "segment", "predicted_mode", "confidence"]],
+            on=["trip_key", "segment"], how="left",
+        )
+
+        # Per-segment predictions keyed by trip_key
+        trip_modes = {}
+        for tk, grp in seg_preds.groupby("trip_key"):
+            # Most common mode weighted by segment count
+            mode = grp["predicted_mode"].mode().iloc[0]
+            conf = grp["confidence"].mean()
+            trip_modes[tk] = (mode, conf)
+
+        # Also store per-point predictions
+        point_preds = {}
+        seg_gps_full = model.segmented_gps()
+        seg_gps_full = seg_gps_full.merge(
+            proba[["trip_key", "segment", "predicted_mode"]],
+            on=["trip_key", "segment"], how="left",
+        )
+        for tk, grp in seg_gps_full.groupby("trip_key"):
+            point_preds[tk] = grp["predicted_mode"].values
+
+        mode_counts = seg_preds["predicted_mode"].value_counts()
+        print("Mode distribution:")
+        for mode, count in mode_counts.items():
+            print(f"  {mode}: {count} segments")
+
+        return trip_modes, point_preds
+
+    except Exception as e:
+        print(f"Prediction failed: {e}")
+        import traceback
+        traceback.print_exc()
+        return {}, {}
+
+
+def make_overview_map(user_results, out_path, trip_modes=None):
     """One map with all users' trips as colored lines, stops as gray dots."""
     m = folium.Map(
         location=[55.68, 12.57], zoom_start=12,
@@ -172,9 +280,16 @@ def make_overview_map(user_results, out_path):
             if len(trip_df) < 2:
                 continue
             coords = list(zip(trip_df["latitude"], trip_df["longitude"]))
+            tk = f"{uid}_trip_{tid}"
+            if trip_modes and tk in trip_modes:
+                mode, conf = trip_modes[tk]
+                tc = MODE_COLORS.get(mode, c)
+                popup = f"User {i}, trip {tid}: {mode} ({conf:.0%}), {len(trip_df)} pts"
+            else:
+                tc = c
+                popup = f"User {i}, trip {tid}, {len(trip_df)} pts"
             folium.PolyLine(
-                coords, color=c, weight=3, opacity=0.6,
-                popup=f"User {i}, trip {tid}, {len(trip_df)} pts",
+                coords, color=tc, weight=3, opacity=0.6, popup=popup,
             ).add_to(fg_trips)
             n_trips_total += 1
 
@@ -185,7 +300,7 @@ def make_overview_map(user_results, out_path):
     print(f"Overview: {len(user_results)} users, {n_trips_total} trips → {out_path}")
 
 
-def make_user_map(uid, udf, labels, out_path, user_idx):
+def make_user_map(uid, udf, labels, out_path, user_idx, trip_modes=None, point_preds=None):
     """Per-user map with time slider using point index for even stepping."""
     udf = udf.reset_index(drop=True)
     is_move = labels == -1
@@ -209,9 +324,19 @@ def make_user_map(uid, udf, labels, out_path, user_idx):
         "#000075", "#a9a9a9",
     ]
 
-    # Map trip_id -> color
+    # Map trip_id -> color (use mode color if available, else palette)
     unique_trips = sorted(set(trip_ids[trip_ids >= 0]))
-    trip_color_map = {tid: trip_colors[i % len(trip_colors)] for i, tid in enumerate(unique_trips)}
+    trip_color_map = {}
+    trip_mode_map = {}
+    for i, tid in enumerate(unique_trips):
+        tk = f"{uid}_trip_{tid}"
+        if trip_modes and tk in trip_modes:
+            mode, conf = trip_modes[tk]
+            trip_color_map[tid] = MODE_COLORS.get(mode, trip_colors[i % len(trip_colors)])
+            trip_mode_map[tid] = f"{mode} ({conf:.0%})"
+        else:
+            trip_color_map[tid] = trip_colors[i % len(trip_colors)]
+            trip_mode_map[tid] = "unknown"
 
     # Static trip lines
     fg_trips = folium.FeatureGroup(name=f"Trip lines ({n_trips} trips)", show=True)
@@ -224,7 +349,7 @@ def make_user_map(uid, udf, labels, out_path, user_idx):
         tc = trip_color_map[tid]
         folium.PolyLine(
             coords, color=tc, weight=4, opacity=0.7,
-            popup=f"Trip {tid} ({len(trip_df)} pts)",
+            popup=f"Trip {tid}: {trip_mode_map[tid]} ({len(trip_df)} pts)",
         ).add_to(fg_trips)
     fg_trips.add_to(m)
 
@@ -238,7 +363,7 @@ def make_user_map(uid, udf, labels, out_path, user_idx):
 
         if is_move[i] and trip_ids[i] >= 0:
             color = trip_color_map.get(trip_ids[i], "blue")
-            label = f"Trip {trip_ids[i]}"
+            label = f"Trip {trip_ids[i]}: {trip_mode_map.get(trip_ids[i], '?')}"
         elif is_move[i]:
             color = "lightgray"
             label = "Move (filtered)"
@@ -280,6 +405,9 @@ def main():
     parser.add_argument("--n-users", type=int, default=100)
     parser.add_argument("--max-acc", type=float, default=5.0)
     parser.add_argument("--out-dir", default="timeline_maps/copenhagen_users")
+    parser.add_argument("--model", default=None, help="Path to modedetect model .zip")
+    parser.add_argument("--gtfs-dir", default=None, help="GTFS directory")
+    parser.add_argument("--osm-dir", default=None, help="OSM routes directory")
     args = parser.parse_args()
 
     os.makedirs(args.out_dir, exist_ok=True)
@@ -319,8 +447,18 @@ def main():
     if len(user_results) > 20:
         print(f"... and {len(user_results) - 20} more")
 
+    # Mode detection
+    trip_modes, point_preds = {}, {}
+    if args.model:
+        from pathlib import Path
+        trip_modes, point_preds = predict_trips(
+            user_results, Path(args.model),
+            gtfs_dir=args.gtfs_dir, osm_dir=args.osm_dir,
+        )
+
     # Overview map
-    make_overview_map(user_results, os.path.join(args.out_dir, "overview.html"))
+    make_overview_map(user_results, os.path.join(args.out_dir, "overview.html"),
+                      trip_modes=trip_modes)
 
     # Per-user maps (only for users with trips)
     n_with_trips = 0
@@ -330,7 +468,8 @@ def main():
         n_trips = len(set(trip_ids[trip_ids >= 0]))
         if n_trips > 0:
             out_path = os.path.join(args.out_dir, f"user_{i:03d}.html")
-            make_user_map(uid, udf, labels, out_path, i)
+            make_user_map(uid, udf, labels, out_path, i,
+                          trip_modes=trip_modes, point_preds=point_preds)
             n_with_trips += 1
 
     print(f"\nDone: {n_with_trips} user maps with trips saved to {args.out_dir}/")
