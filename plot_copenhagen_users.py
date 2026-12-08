@@ -233,7 +233,8 @@ def _thin_subsecond_points(df, min_interval_s=5.0):
     return df
 
 
-def predict_trips(user_results, model_path, gtfs_dir=None, osm_dir=None):
+def predict_trips(user_results, model_path, gtfs_dir=None, osm_dir=None,
+                   year=2023, month=1):
     """Run modedetect on all trips across all users.
 
     Returns dict: (uid, trip_id) -> predicted_mode
@@ -252,9 +253,15 @@ def predict_trips(user_results, model_path, gtfs_dir=None, osm_dir=None):
 
     if gtfs_dir:
         from pathlib import Path
-        model.config = ModeDetectConfig(
-            **{**model.config.__dict__, "gtfs_dir": Path(gtfs_dir)}
-        )
+        from predict_copenhagen import select_gtfs_dir
+        resolved = select_gtfs_dir(Path(gtfs_dir), year, month)
+        if resolved:
+            print(f"  GTFS: {resolved}")
+            model.config = ModeDetectConfig(
+                **{**model.config.__dict__, "gtfs_dir": resolved}
+            )
+        else:
+            print(f"  Warning: no GTFS found for {year}-{month:02d} in {gtfs_dir}")
     if osm_dir:
         from pathlib import Path
         model.config = ModeDetectConfig(
@@ -564,6 +571,7 @@ def main():
         trip_modes, point_preds = predict_trips(
             user_results, Path(args.model),
             gtfs_dir=args.gtfs_dir, osm_dir=args.osm_dir,
+            year=args.year, month=args.month,
         )
 
     # Overview map
