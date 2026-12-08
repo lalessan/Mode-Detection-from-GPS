@@ -68,14 +68,65 @@ def run_infostop_user(udf):
         return None
 
 
-def assign_trips(labels):
-    """Assign trip IDs to contiguous move segments."""
+def assign_trips(labels, timestamps, latitudes, longitudes,
+                 gap_max_s=300, min_points=10, min_duration_s=180,
+                 min_range_m=150):
+    """Assign trip IDs to move segments, split by time gaps, filtered.
+
+    1. Contiguous blocks of -1 (move) labels
+    2. Split further by time gaps > gap_max_s
+    3. Filter out trips that are too short/brief/stationary
+    """
     is_move = labels == -1
+    ts = timestamps  # seconds since epoch
+
+    # Initial segmentation: contiguous moves + time gap splits
     boundary = np.zeros(len(labels), dtype=bool)
     boundary[0] = is_move[0]
-    boundary[1:] = is_move[1:] & ~is_move[:-1]
+    for i in range(1, len(labels)):
+        if is_move[i]:
+            if not is_move[i - 1]:
+                boundary[i] = True  # transition from stop to move
+            elif (ts[i] - ts[i - 1]) > gap_max_s:
+                boundary[i] = True  # time gap within move
     trip_ids = np.cumsum(boundary)
     trip_ids[~is_move] = -1
+
+    # Filter trips
+    unique_trips = set(trip_ids[trip_ids >= 0])
+    valid_trips = set()
+    for tid in unique_trips:
+        mask = trip_ids == tid
+        n_pts = mask.sum()
+        if n_pts < min_points:
+            continue
+        t_trip = ts[mask]
+        duration = t_trip[-1] - t_trip[0] if len(t_trip) > 1 else 0
+        if duration < min_duration_s:
+            continue
+        # Spatial range: max distance from centroid
+        lats = latitudes[mask]
+        lons = longitudes[mask]
+        clat, clon = lats.mean(), lons.mean()
+        R = 6_371_000
+        dlat = np.radians(lats - clat)
+        dlon = np.radians(lons - clon)
+        a = np.sin(dlat / 2) ** 2 + np.cos(np.radians(clat)) ** 2 * np.sin(dlon / 2) ** 2
+        dists = R * 2 * np.arctan2(np.sqrt(a), np.sqrt(1 - a))
+        if dists.max() < min_range_m:
+            continue
+        valid_trips.add(tid)
+
+    # Zero out invalid trips
+    for tid in unique_trips - valid_trips:
+        trip_ids[trip_ids == tid] = -1
+
+    # Renumber to sequential
+    if valid_trips:
+        remap = {old: new for new, old in enumerate(sorted(valid_trips))}
+        for old, new in remap.items():
+            trip_ids[trip_ids == old] = new
+
     return trip_ids
 
 
@@ -102,7 +153,8 @@ def make_overview_map(user_results, out_path):
     for i, (uid, udf, labels) in enumerate(user_results):
         c = colors[i % len(colors)]
         is_move = labels == -1
-        trip_ids = assign_trips(labels)
+        ts = (udf["t"] - pd.Timestamp("1970-01-01")).dt.total_seconds().values
+        trip_ids = assign_trips(labels, ts, udf["latitude"].values, udf["longitude"].values)
 
         # Stops
         stop_df = udf[~is_move]
@@ -137,7 +189,8 @@ def make_user_map(uid, udf, labels, out_path, user_idx):
     """Per-user map with time slider using point index for even stepping."""
     udf = udf.reset_index(drop=True)
     is_move = labels == -1
-    trip_ids = assign_trips(labels)
+    ts = (udf["t"] - pd.Timestamp("1970-01-01")).dt.total_seconds().values
+    trip_ids = assign_trips(labels, ts, udf["latitude"].values, udf["longitude"].values)
     n_stops = len(set(labels[labels >= 0]))
     n_trips = len(set(trip_ids[trip_ids >= 0]))
 
@@ -245,7 +298,8 @@ def main():
             continue
         n_stops = len(set(labels[labels >= 0]))
         n_move = (labels == -1).sum()
-        trip_ids = assign_trips(labels)
+        ts = (udf["t"] - pd.Timestamp("1970-01-01")).dt.total_seconds().values
+        trip_ids = assign_trips(labels, ts, udf["latitude"].values, udf["longitude"].values)
         n_trips = len(set(trip_ids[trip_ids >= 0]))
         user_results.append((uid, udf, labels))
 
@@ -255,7 +309,8 @@ def main():
     print("\n{:<5} {:<40} {:>6} {:>6} {:>6}".format("Rank", "User", "Pts", "Stops", "Trips"))
     for i, (uid, udf, labels) in enumerate(user_results[:20]):
         n_stops = len(set(labels[labels >= 0]))
-        trip_ids = assign_trips(labels)
+        ts = (udf["t"] - pd.Timestamp("1970-01-01")).dt.total_seconds().values
+        trip_ids = assign_trips(labels, ts, udf["latitude"].values, udf["longitude"].values)
         n_trips = len(set(trip_ids[trip_ids >= 0]))
         print(f"{i:<5} {uid:<40} {len(udf):>6} {n_stops:>6} {n_trips:>6}")
     if len(user_results) > 20:
@@ -267,7 +322,8 @@ def main():
     # Per-user maps (only for users with trips)
     n_with_trips = 0
     for i, (uid, udf, labels) in enumerate(tqdm(user_results, desc="User maps", unit="user")):
-        trip_ids = assign_trips(labels)
+        ts = (udf["t"] - pd.Timestamp("1970-01-01")).dt.total_seconds().values
+        trip_ids = assign_trips(labels, ts, udf["latitude"].values, udf["longitude"].values)
         n_trips = len(set(trip_ids[trip_ids >= 0]))
         if n_trips > 0:
             out_path = os.path.join(args.out_dir, f"user_{i:03d}.html")
