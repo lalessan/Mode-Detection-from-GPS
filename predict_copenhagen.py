@@ -676,9 +676,33 @@ def process_month(
 
         # Convert to numpy to avoid ArrowStringArray vs float64 dtype clash
         pred_vals = matched["predicted_mode"].to_numpy(dtype=object, na_value=pd.NA)
-        df.loc[trips_df.index, "predicted_mode"] = pred_vals
-        df.loc[trips_df.index, "segment"] = matched["segment"].to_numpy(dtype=float)
-        df.loc[trips_df.index, "confidence"] = matched["confidence"].to_numpy(dtype=float)
+        seg_vals = matched["segment"].to_numpy(dtype=float)
+        conf_vals = matched["confidence"].to_numpy(dtype=float)
+
+        if df is not None:
+            # Map predictions back to df (ckpt1) via timestamp join.
+            # trips_df.index may not correspond to df.index (ckpt2 has fresh index),
+            # so we match on the 't' timestamp column instead.
+            df_ts = df["t"].values
+            trips_ts = trips_df["t"].values
+
+            # Build a lookup: timestamp → position in trips_df
+            ts_to_pos = pd.Series(np.arange(len(trips_df)), index=trips_ts)
+            ts_to_pos = ts_to_pos[~ts_to_pos.index.duplicated(keep="first")]
+
+            # For each row in df, find matching position in trips_df
+            df_positions = ts_to_pos.reindex(df_ts)
+            has_match = df_positions.notna().values
+            positions = df_positions.values[has_match].astype(int)
+
+            df.loc[has_match, "predicted_mode"] = pred_vals[positions]
+            df.loc[has_match, "segment"] = seg_vals[positions]
+            df.loc[has_match, "confidence"] = conf_vals[positions]
+        else:
+            # No ckpt1 — build output from trips_df directly
+            trips_df["predicted_mode"] = pred_vals
+            trips_df["segment"] = seg_vals
+            trips_df["confidence"] = conf_vals
 
         n_classified = matched["predicted_mode"].notna().sum()
         logger.info("  Classified %d/%d move points", n_classified, len(trips_df))
