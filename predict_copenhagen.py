@@ -456,92 +456,168 @@ def process_month(
     n_infostop_workers: int = 4,
     max_acc: float = 10.0,
 ) -> tuple[int, int]:
-    """Process one month of GPS data end-to-end."""
+    """Process one month of GPS data end-to-end.
+
+    Automatically resumes from the latest available checkpoint:
+      ckpt2 exists → skip to prediction
+      ckpt1 exists → skip to GPS cleaning
+      neither      → start from raw data
+
+    Delete a checkpoint to force re-running from that stage onward.
+    """
     t0 = time.time()
     out_path = output_dir / f"copenhagen_{year}_{month:02d}.parquet"
-
-    # Step 1: Load data
-    df = load_month(data_dir, year, month, max_acc=max_acc)
-    if df.empty:
-        return 0, 0
-
-    # Step 2: Per-user infostop (parallelized)
-    user_groups = [group.copy() for _, group in df.groupby("aid", sort=False)]
-    logger.info("Running infostop on %d users (%d workers)...",
-                len(user_groups), n_infostop_workers)
-
-    if n_infostop_workers > 1 and len(user_groups) > 1:
-        with ProcessPoolExecutor(max_workers=n_infostop_workers) as pool:
-            tagged = list(tqdm(
-                pool.map(detect_stops_single_user, user_groups,
-                         chunksize=max(1, len(user_groups) // (n_infostop_workers * 4))),
-                total=len(user_groups), desc="Infostop", unit="user"))
-    else:
-        tagged = [detect_stops_single_user(g) for g in tqdm(user_groups, desc="Infostop", unit="user")]
-
-    df = pd.concat(tagged, ignore_index=True)
-
-    n_stops = (df["state"] == "stop").sum()
-    n_moves = (df["state"] == "move").sum()
-    n_short = (df["state"] == "move_short").sum()
-    n_trips = df.loc[df["state"] == "move", "trip_id"].nunique()
-    logger.info("  Infostop: %d stop, %d move (%d trips), %d short-move",
-                n_stops, n_moves, n_trips, n_short)
-
-    # Checkpoint 1: after infostop
     ckpt_dir = Path("/work/lauale/copenhagen_infostop")
     ckpt_dir.mkdir(parents=True, exist_ok=True)
-    ckpt1 = ckpt_dir / f"ckpt1_infostop_{year}_{month:02d}.parquet"
-    df.to_parquet(ckpt1, index=False)
-    logger.info("  Checkpoint 1 (infostop): %s", ckpt1.name)
+    ckpt1_path = ckpt_dir / f"ckpt1_infostop_{year}_{month:02d}.parquet"
+    ckpt2_path = ckpt_dir / f"ckpt2_cleaned_{year}_{month:02d}.parquet"
 
-    # Initialize output columns
-    df["predicted_mode"] = pd.array([pd.NA] * len(df), dtype="string")
-    df["segment"] = np.nan
-    df["confidence"] = np.nan
+    # ── Determine where to resume from ────────────────────────────────
+    if ckpt2_path.exists():
+        logger.info("  Resuming from ckpt2 (cleaned trips): %s", ckpt2_path.name)
+        trips_df = pd.read_parquet(ckpt2_path)
+        n_trips_after = trips_df["trip_key"].nunique()
+        logger.info("  Loaded %d cleaned trips (%d points)", n_trips_after, len(trips_df))
 
-    move_mask = df["state"] == "move"
-    if not move_mask.any() or n_trips == 0:
-        df.to_parquet(out_path, index=False)
-        logger.info("  No trips — saved empty result")
-        return len(df), 0
+        # Load ckpt1 for final output merge (stop + move_short points)
+        if ckpt1_path.exists():
+            df = pd.read_parquet(ckpt1_path)
+            df["predicted_mode"] = pd.array([pd.NA] * len(df), dtype="string")
+            df["segment"] = np.nan
+            df["confidence"] = np.nan
+        else:
+            logger.warning("  ckpt1 not found — output will contain only move points")
+            df = None
 
-    # Step 3: Prepare trips for cleaning and prediction
-    trips_df = df[move_mask].copy()
-    trips_df["trip_key"] = (
-        trips_df["aid"].astype(str) + "_trip_" + trips_df["trip_id"].astype(int).astype(str)
-    )
-    trips_df["timestamp"] = trips_df["t"]
+    elif ckpt1_path.exists():
+        logger.info("  Resuming from ckpt1 (infostop): %s", ckpt1_path.name)
+        df = pd.read_parquet(ckpt1_path)
+        df["predicted_mode"] = pd.array([pd.NA] * len(df), dtype="string")
+        df["segment"] = np.nan
+        df["confidence"] = np.nan
 
-    # GPS cleaning
-    trips_df = fix_zigzag(trips_df)
-    trips_df = fix_gps_spikes(trips_df)
-    trips_df = thin_subsecond_points(trips_df, min_interval_s=5.0)
+        move_mask = df["state"] == "move"
+        n_trips = df.loc[move_mask, "trip_id"].nunique() if move_mask.any() else 0
+        if not move_mask.any() or n_trips == 0:
+            df.to_parquet(out_path, index=False)
+            logger.info("  No trips — saved empty result")
+            return len(df), 0
 
-    # Recheck stationary trips after spike fix
-    for tk, grp in tqdm(trips_df.groupby("trip_key"), desc="Stationary check", unit="trip"):
-        lats, lons = grp["latitude"].values, grp["longitude"].values
-        centroid_lat, centroid_lon = lats.mean(), lons.mean()
-        dists = _haversine_m(lats, lons,
-                             np.full_like(lats, centroid_lat),
-                             np.full_like(lons, centroid_lon))
-        if dists.max() < 150:
-            trips_df.loc[grp.index, "_drop"] = True
+        trips_df = df[move_mask].copy()
+        trips_df["trip_key"] = (
+            trips_df["aid"].astype(str) + "_trip_" + trips_df["trip_id"].astype(int).astype(str)
+        )
+        trips_df["timestamp"] = trips_df["t"]
 
-    if "_drop" in trips_df.columns:
-        n_drop = trips_df["_drop"].sum() if trips_df["_drop"].any() else 0
-        if n_drop > 0:
-            logger.info("  Dropped %d newly-stationary points after spike fix", n_drop)
-            trips_df = trips_df[trips_df.get("_drop", False) != True]
-        trips_df.drop(columns=["_drop"], errors="ignore", inplace=True)
+        # GPS cleaning
+        trips_df = fix_zigzag(trips_df)
+        trips_df = fix_gps_spikes(trips_df)
+        trips_df = thin_subsecond_points(trips_df, min_interval_s=5.0)
 
-    n_trips_after = trips_df["trip_key"].nunique()
-    logger.info("  Trips after cleaning: %d", n_trips_after)
+        # Recheck stationary trips after spike fix
+        for tk, grp in tqdm(trips_df.groupby("trip_key"), desc="Stationary check", unit="trip"):
+            lats, lons = grp["latitude"].values, grp["longitude"].values
+            centroid_lat, centroid_lon = lats.mean(), lons.mean()
+            dists = _haversine_m(lats, lons,
+                                 np.full_like(lats, centroid_lat),
+                                 np.full_like(lons, centroid_lon))
+            if dists.max() < 150:
+                trips_df.loc[grp.index, "_drop"] = True
 
-    # Checkpoint 2: after cleaning
-    ckpt2 = ckpt_dir / f"ckpt2_cleaned_{year}_{month:02d}.parquet"
-    trips_df.to_parquet(ckpt2, index=False)
-    logger.info("  Checkpoint 2 (cleaned trips): %s", ckpt2.name)
+        if "_drop" in trips_df.columns:
+            n_drop = trips_df["_drop"].sum() if trips_df["_drop"].any() else 0
+            if n_drop > 0:
+                logger.info("  Dropped %d newly-stationary points after spike fix", n_drop)
+                trips_df = trips_df[trips_df.get("_drop", False) != True]
+            trips_df.drop(columns=["_drop"], errors="ignore", inplace=True)
+
+        n_trips_after = trips_df["trip_key"].nunique()
+        logger.info("  Trips after cleaning: %d", n_trips_after)
+
+        # Save checkpoint 2
+        trips_df.to_parquet(ckpt2_path, index=False)
+        logger.info("  Checkpoint 2 (cleaned trips): %s", ckpt2_path.name)
+
+    else:
+        # ── Full pipeline from raw data ───────────────────────────────
+        # Step 1: Load data
+        df = load_month(data_dir, year, month, max_acc=max_acc)
+        if df.empty:
+            return 0, 0
+
+        # Step 2: Per-user infostop (parallelized)
+        user_groups = [group.copy() for _, group in df.groupby("aid", sort=False)]
+        logger.info("Running infostop on %d users (%d workers)...",
+                    len(user_groups), n_infostop_workers)
+
+        if n_infostop_workers > 1 and len(user_groups) > 1:
+            with ProcessPoolExecutor(max_workers=n_infostop_workers) as pool:
+                tagged = list(tqdm(
+                    pool.map(detect_stops_single_user, user_groups,
+                             chunksize=max(1, len(user_groups) // (n_infostop_workers * 4))),
+                    total=len(user_groups), desc="Infostop", unit="user"))
+        else:
+            tagged = [detect_stops_single_user(g) for g in tqdm(user_groups, desc="Infostop", unit="user")]
+
+        df = pd.concat(tagged, ignore_index=True)
+
+        n_stops = (df["state"] == "stop").sum()
+        n_moves = (df["state"] == "move").sum()
+        n_short = (df["state"] == "move_short").sum()
+        n_trips = df.loc[df["state"] == "move", "trip_id"].nunique()
+        logger.info("  Infostop: %d stop, %d move (%d trips), %d short-move",
+                    n_stops, n_moves, n_trips, n_short)
+
+        # Save checkpoint 1
+        df.to_parquet(ckpt1_path, index=False)
+        logger.info("  Checkpoint 1 (infostop): %s", ckpt1_path.name)
+
+        # Initialize output columns
+        df["predicted_mode"] = pd.array([pd.NA] * len(df), dtype="string")
+        df["segment"] = np.nan
+        df["confidence"] = np.nan
+
+        move_mask = df["state"] == "move"
+        if not move_mask.any() or n_trips == 0:
+            df.to_parquet(out_path, index=False)
+            logger.info("  No trips — saved empty result")
+            return len(df), 0
+
+        # Step 3: Prepare trips for cleaning and prediction
+        trips_df = df[move_mask].copy()
+        trips_df["trip_key"] = (
+            trips_df["aid"].astype(str) + "_trip_" + trips_df["trip_id"].astype(int).astype(str)
+        )
+        trips_df["timestamp"] = trips_df["t"]
+
+        # GPS cleaning
+        trips_df = fix_zigzag(trips_df)
+        trips_df = fix_gps_spikes(trips_df)
+        trips_df = thin_subsecond_points(trips_df, min_interval_s=5.0)
+
+        # Recheck stationary trips after spike fix
+        for tk, grp in tqdm(trips_df.groupby("trip_key"), desc="Stationary check", unit="trip"):
+            lats, lons = grp["latitude"].values, grp["longitude"].values
+            centroid_lat, centroid_lon = lats.mean(), lons.mean()
+            dists = _haversine_m(lats, lons,
+                                 np.full_like(lats, centroid_lat),
+                                 np.full_like(lons, centroid_lon))
+            if dists.max() < 150:
+                trips_df.loc[grp.index, "_drop"] = True
+
+        if "_drop" in trips_df.columns:
+            n_drop = trips_df["_drop"].sum() if trips_df["_drop"].any() else 0
+            if n_drop > 0:
+                logger.info("  Dropped %d newly-stationary points after spike fix", n_drop)
+                trips_df = trips_df[trips_df.get("_drop", False) != True]
+            trips_df.drop(columns=["_drop"], errors="ignore", inplace=True)
+
+        n_trips_after = trips_df["trip_key"].nunique()
+        logger.info("  Trips after cleaning: %d", n_trips_after)
+
+        # Save checkpoint 2
+        trips_df.to_parquet(ckpt2_path, index=False)
+        logger.info("  Checkpoint 2 (cleaned trips): %s", ckpt2_path.name)
 
     # Step 4: Load model and predict
     from modedetect import ModeDetector, ModeDetectConfig

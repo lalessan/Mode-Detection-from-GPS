@@ -228,9 +228,9 @@ def validate_osm(config: ModeDetectConfig) -> bool:
         if not d.exists():
             logger.warning("OSM routes directory '%s' does not exist. Route features unavailable.", d)
             return False
-        expected = {"bus.parquet", "tram.parquet", "train.parquet", "subway.parquet"}
-        found = {f.name for f in d.glob("*.parquet")}
-        missing = expected - found
+        expected = {"bus", "tram", "train", "subway"}
+        found_stems = {f.stem.removesuffix("_routes") for f in d.glob("*.parquet")}
+        missing = expected - found_stems
         if missing:
             logger.warning(
                 "OSM routes directory '%s' missing files: %s. Run ModeDetector.prepare_osm() first.",
