@@ -47,8 +47,8 @@ USE_COLS = ["timestamp", "aid", "latitude", "longitude", "horizontal_accuracy"]
 # ── Data loading ──────────────────────────────────────────────────────
 
 
-def load_month(data_dir: Path, year: int, month: int) -> pd.DataFrame:
-    """Load all csv.gz files for a given year/month."""
+def load_month(data_dir: Path, year: int, month: int, max_acc: float = 10.0) -> pd.DataFrame:
+    """Load all csv.gz files for a given year/month, filtered by accuracy."""
     month_dir = data_dir / str(year) / f"{month:02d}"
     if not month_dir.exists():
         logger.warning("Directory not found: %s", month_dir)
@@ -83,7 +83,10 @@ def load_month(data_dir: Path, year: int, month: int) -> pd.DataFrame:
     df["t"] = pd.to_datetime(df["t"], unit="s", errors="coerce")
     df = df.dropna(subset=["t", "latitude", "longitude"])
 
-    logger.info("  Loaded %d points, %d users", len(df), df["aid"].nunique())
+    n_before = len(df)
+    df = df[df["accuracy"] <= max_acc].reset_index(drop=True)
+    logger.info("  Loaded %d points → %d after acc<=%g, %d users",
+                n_before, len(df), max_acc, df["aid"].nunique())
     return df
 
 
@@ -272,6 +275,77 @@ def _haversine_m(lat1, lon1, lat2, lon2):
 # ── GPS cleaning ─────────────────────────────────────────────────────
 
 
+def fix_zigzag(df: pd.DataFrame, angle_threshold: float = 150,
+               min_dist_m: float = 10, max_passes: int = 10) -> pd.DataFrame:
+    """Remove zigzag points caused by interleaved data streams with offset clocks.
+
+    A point B is a zigzag if the bearing from A→B reverses relative to B→C
+    (angle > angle_threshold) AND the detour is at least min_dist_m.
+    Runs iteratively until stable.
+    """
+    from modedetect._geo import haversine_m as _hav
+
+    total_removed = 0
+    results = []
+    for tk, grp in df.groupby("trip_key"):
+        grp = grp.sort_values("timestamp")
+        idx = grp.index.values
+        lats = grp["latitude"].values.copy()
+        lons = grp["longitude"].values.copy()
+
+        for _pass in range(max_passes):
+            n = len(lats)
+            if n < 3:
+                break
+
+            dlat = np.radians(lats[1:] - lats[:-1])
+            dlon = np.radians(lons[1:] - lons[:-1])
+            lat1r = np.radians(lats[:-1])
+            lat2r = np.radians(lats[1:])
+            x = np.sin(dlon) * np.cos(lat2r)
+            y = np.cos(lat1r) * np.sin(lat2r) - np.sin(lat1r) * np.cos(lat2r) * np.cos(dlon)
+            bearings = np.degrees(np.arctan2(x, y)) % 360
+
+            if len(bearings) < 2:
+                break
+            delta = np.abs(bearings[1:] - bearings[:-1])
+            delta = np.minimum(delta, 360 - delta)
+
+            dists_ab = _hav(lats[:-2], lons[:-2], lats[1:-1], lons[1:-1])
+            dists_bc = _hav(lats[1:-1], lons[1:-1], lats[2:], lons[2:])
+
+            zigzag = (delta > angle_threshold) & (dists_ab > min_dist_m) & (dists_bc > min_dist_m)
+
+            if not zigzag.any():
+                break
+
+            keep = np.ones(n, dtype=bool)
+            i = 0
+            while i < len(zigzag):
+                if zigzag[i]:
+                    keep[i + 1] = False
+                    i += 2
+                else:
+                    i += 1
+
+            n_remove = (~keep).sum()
+            total_removed += n_remove
+            idx = idx[keep]
+            lats = lats[keep]
+            lons = lons[keep]
+
+            if n_remove == 0:
+                break
+
+        results.append(grp.loc[idx])
+
+    result = pd.concat(results)
+    if total_removed > 0:
+        logger.info("Zigzag fix: removed %d points (%.1f%%)",
+                    total_removed, 100 * total_removed / len(df))
+    return result
+
+
 def fix_gps_spikes(df: pd.DataFrame,
                    detour_ratio: float = 2.5,
                    min_detour_m: float = 50.0) -> pd.DataFrame:
@@ -380,13 +454,14 @@ def process_month(
     data_dir: Path, model_path: Path, output_dir: Path,
     gtfs_base: Path | None, osm_dir: Path | None,
     n_infostop_workers: int = 4,
+    max_acc: float = 10.0,
 ) -> tuple[int, int]:
     """Process one month of GPS data end-to-end."""
     t0 = time.time()
     out_path = output_dir / f"copenhagen_{year}_{month:02d}.parquet"
 
     # Step 1: Load data
-    df = load_month(data_dir, year, month)
+    df = load_month(data_dir, year, month, max_acc=max_acc)
     if df.empty:
         return 0, 0
 
@@ -432,6 +507,7 @@ def process_month(
     trips_df["timestamp"] = trips_df["t"]
 
     # GPS cleaning
+    trips_df = fix_zigzag(trips_df)
     trips_df = fix_gps_spikes(trips_df)
     trips_df = thin_subsecond_points(trips_df, min_interval_s=5.0)
 
@@ -558,6 +634,8 @@ def main():
                         help="Parallel workers for month-level processing (default: 1)")
     parser.add_argument("--n-infostop-workers", type=int, default=4,
                         help="Parallel workers for per-user infostop (default: 4)")
+    parser.add_argument("--max-acc", type=float, default=10.0,
+                        help="Max horizontal accuracy in meters (default: 10)")
     parser.add_argument("--limit", type=int, default=None,
                         help="Process only first N months (for testing)")
     args = parser.parse_args()
@@ -619,6 +697,7 @@ def main():
                     data_dir, model_path, output_dir,
                     gtfs_base, osm_dir,
                     args.n_infostop_workers,
+                    max_acc=args.max_acc,
                 ): (y, m)
                 for y, m in todo
             }
@@ -636,6 +715,7 @@ def main():
             n_pts, n_trips = process_month(
                 y, m, data_dir, model_path, output_dir,
                 gtfs_base, osm_dir, args.n_infostop_workers,
+                max_acc=args.max_acc,
             )
             total_points += n_pts
             total_trips += n_trips
