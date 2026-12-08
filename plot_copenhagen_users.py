@@ -306,8 +306,68 @@ def predict_trips(user_results, model_path, gtfs_dir=None, osm_dir=None,
         print(f"  Dropped {len(drop_keys)} newly-stationary trips after spike fix")
         gps = gps[~gps["trip_key"].isin(drop_keys)]
 
+    # ── Trip diagnostics ────────────────────────────────────────────
+    from modedetect._geo import haversine_m as _hav_diag
+    trip_stats = []
+    bad_keys = set()
+    for tk, grp in gps.groupby("trip_key"):
+        grp = grp.sort_values("timestamp")
+        lats, lons = grp["latitude"].values, grp["longitude"].values
+        ts = grp["timestamp"].values
+        dt_s = np.diff(ts).astype("timedelta64[s]").astype(float)
+        seg_dists = _hav_diag(lats[:-1], lons[:-1], lats[1:], lons[1:])
+        total_dist = seg_dists.sum()
+        duration = dt_s.sum()
+        speeds = np.where(dt_s > 0, seg_dists / dt_s * 3.6, 0)  # km/h
+        med_speed = np.median(speeds) if len(speeds) > 0 else 0
+        p95_speed = np.percentile(speeds, 95) if len(speeds) > 0 else 0
+        max_speed = speeds.max() if len(speeds) > 0 else 0
+
+        # Flag suspicious: median > 150 km/h, or >50% of segments > 200 km/h,
+        # or time jumps (median dt > 120s suggests misaligned streams)
+        med_dt = np.median(dt_s) if len(dt_s) > 0 else 0
+        pct_fast = (speeds > 200).mean() if len(speeds) > 0 else 0
+        is_bad = (med_speed > 150 or pct_fast > 0.3 or
+                  (med_dt > 120 and total_dist > 1000))
+
+        trip_stats.append({
+            "trip_key": tk, "n_pts": len(grp),
+            "dist_km": total_dist / 1000, "dur_min": duration / 60,
+            "med_speed": med_speed, "p95_speed": p95_speed,
+            "max_speed": max_speed, "med_dt": med_dt,
+            "pct_fast": pct_fast, "bad": is_bad,
+        })
+        if is_bad:
+            bad_keys.add(tk)
+
+    stats_df = pd.DataFrame(trip_stats)
+    print(f"\n── Trip statistics ({len(stats_df)} trips) ──")
+    print(f"  Distance (km):  median={stats_df['dist_km'].median():.1f}  "
+          f"mean={stats_df['dist_km'].mean():.1f}  max={stats_df['dist_km'].max():.1f}")
+    print(f"  Duration (min): median={stats_df['dur_min'].median():.1f}  "
+          f"mean={stats_df['dur_min'].mean():.1f}  max={stats_df['dur_min'].max():.1f}")
+    print(f"  Med speed (km/h): median={stats_df['med_speed'].median():.1f}  "
+          f"mean={stats_df['med_speed'].mean():.1f}  max={stats_df['med_speed'].max():.1f}")
+    print(f"  P95 speed (km/h): median={stats_df['p95_speed'].median():.1f}  "
+          f"mean={stats_df['p95_speed'].mean():.1f}  max={stats_df['p95_speed'].max():.1f}")
+    print(f"  Med dt (s):     median={stats_df['med_dt'].median():.1f}  "
+          f"mean={stats_df['med_dt'].mean():.1f}  max={stats_df['med_dt'].max():.1f}")
+
+    if bad_keys:
+        print(f"\n  ⚠ {len(bad_keys)} suspicious trips flagged (unrealistic speed or sparse sampling):")
+        bad_df = stats_df[stats_df["bad"]].sort_values("med_speed", ascending=False)
+        for _, r in bad_df.head(10).iterrows():
+            print(f"    {r['trip_key']}: {r['n_pts']} pts, {r['dist_km']:.1f}km, "
+                  f"{r['dur_min']:.0f}min, med_speed={r['med_speed']:.0f}km/h, "
+                  f"p95={r['p95_speed']:.0f}km/h, med_dt={r['med_dt']:.0f}s")
+        if len(bad_df) > 10:
+            print(f"    ... and {len(bad_df) - 10} more")
+        # Remove bad trips
+        gps = gps[~gps["trip_key"].isin(bad_keys)]
+        print(f"  Removed {len(bad_keys)} bad trips, {gps['trip_key'].nunique()} remaining")
+
     n_trips_after = gps["trip_key"].nunique()
-    print(f"Cleaning: {n_before} pts → {len(gps)} pts, {n_trips} → {n_trips_after} trips")
+    print(f"\nCleaning: {n_before} pts → {len(gps)} pts, {n_trips} → {n_trips_after} trips")
     print(f"Predicting {n_trips_after} trips ({len(gps)} points)...")
 
     try:
