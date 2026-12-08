@@ -77,9 +77,11 @@ def _compute_speed_from_coords(df: pd.DataFrame, config: ModeDetectConfig) -> pd
 
 def _compute_per_trip(df: pd.DataFrame, config: ModeDetectConfig) -> pd.DataFrame:
     """Compute dt, acceleration, jerk, bearing, bearing rate per trip+segment."""
+    from tqdm import tqdm
     frames = []
 
-    for _key, trip in df.groupby(config.col_trip_key, sort=False):
+    groups = df.groupby(config.col_trip_key, sort=False)
+    for _key, trip in tqdm(groups, desc="Motion features", unit="trip"):
         trip = trip.copy()
 
         # Time deltas
