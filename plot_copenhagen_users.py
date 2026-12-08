@@ -144,6 +144,80 @@ MODE_COLORS = {
 }
 
 
+def _fix_zigzag(df, angle_threshold=150, min_dist_m=10, max_passes=10):
+    """Remove zigzag points caused by interleaved data streams with offset clocks.
+
+    A point B is a zigzag if the bearing from A→B reverses relative to B→C
+    (angle > angle_threshold) AND the detour is at least min_dist_m.
+    Runs iteratively until stable.
+    """
+    from modedetect._geo import haversine_m as _hav
+
+    total_removed = 0
+    results = []
+    for tk, grp in df.groupby("trip_key"):
+        grp = grp.sort_values("timestamp")
+        idx = grp.index.values
+        lats = grp["latitude"].values.copy()
+        lons = grp["longitude"].values.copy()
+
+        for _pass in range(max_passes):
+            n = len(lats)
+            if n < 3:
+                break
+
+            # Compute bearings between consecutive points
+            dlat = np.radians(lats[1:] - lats[:-1])
+            dlon = np.radians(lons[1:] - lons[:-1])
+            lat1r = np.radians(lats[:-1])
+            lat2r = np.radians(lats[1:])
+            x = np.sin(dlon) * np.cos(lat2r)
+            y = np.cos(lat1r) * np.sin(lat2r) - np.sin(lat1r) * np.cos(lat2r) * np.cos(dlon)
+            bearings = np.degrees(np.arctan2(x, y)) % 360  # len = n-1
+
+            # Angle change between consecutive bearings
+            if len(bearings) < 2:
+                break
+            delta = np.abs(bearings[1:] - bearings[:-1])  # len = n-2
+            delta = np.minimum(delta, 360 - delta)
+
+            # Also check minimum distance (don't remove stationary wiggles)
+            dists_ab = _hav(lats[:-2], lons[:-2], lats[1:-1], lons[1:-1])
+            dists_bc = _hav(lats[1:-1], lons[1:-1], lats[2:], lons[2:])
+
+            # Mark interior points (index 1..n-2) where bearing reverses
+            zigzag = (delta > angle_threshold) & (dists_ab > min_dist_m) & (dists_bc > min_dist_m)
+
+            if not zigzag.any():
+                break
+
+            # Don't remove adjacent zigzag points in same pass (keep every other)
+            keep = np.ones(n, dtype=bool)
+            i = 0
+            while i < len(zigzag):
+                if zigzag[i]:
+                    keep[i + 1] = False  # i+1 is the interior point
+                    i += 2  # skip next to avoid removing neighbors
+                else:
+                    i += 1
+
+            n_remove = (~keep).sum()
+            total_removed += n_remove
+            idx = idx[keep]
+            lats = lats[keep]
+            lons = lons[keep]
+
+            if n_remove == 0:
+                break
+
+        results.append(grp.loc[idx])
+
+    result = pd.concat(results)
+    if total_removed > 0:
+        print(f"  Zigzag fix: removed {total_removed} points ({100*total_removed/len(df):.1f}%)")
+    return result
+
+
 def _fix_gps_spikes(df, detour_ratio=2.5, min_detour_m=50.0):
     """Fix GPS spikes by interpolating coordinates (same as predict_copenhagen.py)."""
     from modedetect._geo import haversine_m as _hav
@@ -289,7 +363,8 @@ def predict_trips(user_results, model_path, gtfs_dir=None, osm_dir=None,
     n_trips = gps["trip_key"].nunique()
     n_before = len(gps)
 
-    # GPS cleaning (same as predict_copenhagen / predict_google_timeline)
+    # GPS cleaning
+    gps = _fix_zigzag(gps)
     gps = _fix_gps_spikes(gps)
     gps = _thin_subsecond_points(gps, min_interval_s=5.0)
 
