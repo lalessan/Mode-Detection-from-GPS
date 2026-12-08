@@ -488,8 +488,15 @@ def process_month(
     logger.info("  Infostop: %d stop, %d move (%d trips), %d short-move",
                 n_stops, n_moves, n_trips, n_short)
 
+    # Checkpoint 1: after infostop
+    ckpt_dir = output_dir / "checkpoints"
+    ckpt_dir.mkdir(exist_ok=True)
+    ckpt1 = ckpt_dir / f"ckpt1_infostop_{year}_{month:02d}.parquet"
+    df.to_parquet(ckpt1, index=False)
+    logger.info("  Checkpoint 1 (infostop): %s", ckpt1.name)
+
     # Initialize output columns
-    df["predicted_mode"] = np.nan
+    df["predicted_mode"] = pd.array([pd.NA] * len(df), dtype="string")
     df["segment"] = np.nan
     df["confidence"] = np.nan
 
@@ -530,6 +537,11 @@ def process_month(
 
     n_trips_after = trips_df["trip_key"].nunique()
     logger.info("  Trips after cleaning: %d", n_trips_after)
+
+    # Checkpoint 2: after cleaning
+    ckpt2 = ckpt_dir / f"ckpt2_cleaned_{year}_{month:02d}.parquet"
+    trips_df.to_parquet(ckpt2, index=False)
+    logger.info("  Checkpoint 2 (cleaned trips): %s", ckpt2.name)
 
     # Step 4: Load model and predict
     from modedetect import ModeDetector, ModeDetectConfig
@@ -582,9 +594,11 @@ def process_month(
         trips_idx = trips_df.set_index(["trip_key", "timestamp"]).index
         matched = pred_map.reindex(trips_idx)
 
-        df.loc[trips_df.index, "predicted_mode"] = matched["predicted_mode"].values
-        df.loc[trips_df.index, "segment"] = matched["segment"].values
-        df.loc[trips_df.index, "confidence"] = matched["confidence"].values
+        # Convert to numpy to avoid ArrowStringArray vs float64 dtype clash
+        pred_vals = matched["predicted_mode"].to_numpy(dtype=object, na_value=pd.NA)
+        df.loc[trips_df.index, "predicted_mode"] = pred_vals
+        df.loc[trips_df.index, "segment"] = matched["segment"].to_numpy(dtype=float)
+        df.loc[trips_df.index, "confidence"] = matched["confidence"].to_numpy(dtype=float)
 
         n_classified = matched["predicted_mode"].notna().sum()
         logger.info("  Classified %d/%d move points", n_classified, move_mask.sum())
@@ -636,6 +650,8 @@ def main():
                         help="Parallel workers for per-user infostop (default: 4)")
     parser.add_argument("--max-acc", type=float, default=10.0,
                         help="Max horizontal accuracy in meters (default: 10)")
+    parser.add_argument("--resume", action="store_true",
+                        help="Skip months that already have output parquet")
     parser.add_argument("--limit", type=int, default=None,
                         help="Process only first N months (for testing)")
     args = parser.parse_args()
@@ -672,10 +688,13 @@ def main():
     logger.info("Found %d year/month combinations", len(year_months))
 
     # Resume: skip already processed
-    todo = [(y, m) for y, m in year_months
-            if not (output_dir / f"copenhagen_{y}_{m:02d}.parquet").exists()]
-    logger.info("  %d already processed, %d to do",
-                len(year_months) - len(todo), len(todo))
+    if args.resume:
+        todo = [(y, m) for y, m in year_months
+                if not (output_dir / f"copenhagen_{y}_{m:02d}.parquet").exists()]
+        logger.info("  %d already processed, %d to do",
+                    len(year_months) - len(todo), len(todo))
+    else:
+        todo = year_months
 
     if args.limit:
         todo = todo[:args.limit]
