@@ -489,8 +489,8 @@ def process_month(
                 n_stops, n_moves, n_trips, n_short)
 
     # Checkpoint 1: after infostop
-    ckpt_dir = output_dir / "checkpoints"
-    ckpt_dir.mkdir(exist_ok=True)
+    ckpt_dir = Path("/work/lauale/copenhagen_infostop")
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
     ckpt1 = ckpt_dir / f"ckpt1_infostop_{year}_{month:02d}.parquet"
     df.to_parquet(ckpt1, index=False)
     logger.info("  Checkpoint 1 (infostop): %s", ckpt1.name)
