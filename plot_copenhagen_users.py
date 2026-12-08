@@ -583,11 +583,11 @@ def make_overview_map(user_results, out_path, trip_modes=None, cleaned_trips=Non
             coords = list(zip(trip_df["latitude"], trip_df["longitude"]))
             if trip_modes and tk in trip_modes:
                 mode, conf = trip_modes[tk]
-                tc = MODE_COLORS.get(mode, c)
+                tc = MODE_COLORS.get(mode, "#999999")
                 popup = f"User {i}, trip {tid}: {mode} ({conf:.0%}), {len(trip_df)} pts"
             else:
-                tc = c
-                popup = f"User {i}, trip {tid}, {len(trip_df)} pts"
+                tc = "#999999"
+                popup = f"User {i}, trip {tid}, no prediction, {len(trip_df)} pts"
             folium.PolyLine(
                 coords, color=tc, weight=3, opacity=0.6, popup=popup,
             ).add_to(fg_trips)
@@ -638,8 +638,8 @@ def make_user_map(uid, udf, labels, out_path, user_idx, trip_modes=None, point_p
             trip_color_map[tid] = MODE_COLORS.get(mode, trip_colors[i % len(trip_colors)])
             trip_mode_map[tid] = f"{mode} ({conf:.0%})"
         else:
-            trip_color_map[tid] = trip_colors[i % len(trip_colors)]
-            trip_mode_map[tid] = "unknown"
+            trip_color_map[tid] = "#999999"
+            trip_mode_map[tid] = "no prediction"
 
     # Static trip lines (use cleaned coords if available)
     fg_trips = folium.FeatureGroup(name=f"Trip lines ({n_trips} trips)", show=True)
