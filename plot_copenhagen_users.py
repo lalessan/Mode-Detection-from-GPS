@@ -355,6 +355,31 @@ def predict_trips(user_results, model_path, gtfs_dir=None, osm_dir=None,
         return {}, {}
 
 
+def _add_mode_legend(m):
+    """Add an HTML legend for mode colors to a folium map."""
+    from branca.element import MacroElement, Template
+    legend_html = """
+    {% macro html(this, kwargs) %}
+    <div style="position:fixed; bottom:30px; left:10px; z-index:1000;
+                background:white; padding:10px 14px; border-radius:6px;
+                box-shadow:0 2px 6px rgba(0,0,0,0.3); font-size:13px;
+                line-height:1.6; font-family:sans-serif;">
+      <b>Mode</b><br>
+      <span style="color:#e6194b;">&#9644;</span> BUS<br>
+      <span style="color:#3cb44b;">&#9644;</span> CAR<br>
+      <span style="color:#4363d8;">&#9644;</span> BIKE<br>
+      <span style="color:#f58231;">&#9644;</span> WALKING<br>
+      <span style="color:#911eb4;">&#9644;</span> SUBWAY<br>
+      <span style="color:#42d4f4;">&#9644;</span> TRAIN<br>
+      <span style="color:#f032e6;">&#9644;</span> TRAMWAY
+    </div>
+    {% endmacro %}
+    """
+    macro = MacroElement()
+    macro._template = Template(legend_html)
+    m.get_root().add_child(macro)
+
+
 def make_overview_map(user_results, out_path, trip_modes=None):
     """One map with all users' trips as colored lines, stops as gray dots."""
     m = folium.Map(
@@ -412,6 +437,8 @@ def make_overview_map(user_results, out_path, trip_modes=None):
 
     fg_stops.add_to(m)
     fg_trips.add_to(m)
+    if trip_modes:
+        _add_mode_legend(m)
     folium.LayerControl(collapsed=False).add_to(m)
     m.save(out_path)
     print(f"Overview: {len(user_results)} users, {n_trips_total} trips → {out_path}")
@@ -509,6 +536,8 @@ def make_user_map(uid, udf, labels, out_path, user_idx, trip_modes=None, point_p
         loop=False, max_speed=50, loop_button=True, time_slider_drag_update=True,
     ).add_to(m)
 
+    if trip_modes:
+        _add_mode_legend(m)
     folium.LayerControl(collapsed=False).add_to(m)
     m.save(out_path)
 
