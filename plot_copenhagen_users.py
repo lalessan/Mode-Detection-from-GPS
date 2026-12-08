@@ -477,9 +477,24 @@ def predict_trips(user_results, model_path, gtfs_dir=None, osm_dir=None,
             point_preds[tk] = grp["predicted_mode"].values
 
         mode_counts = seg_preds["predicted_mode"].value_counts()
-        print("Mode distribution:")
+        print("Mode distribution (segments):")
         for mode, count in mode_counts.items():
             print(f"  {mode}: {count} segments")
+
+        # Per-mode speed stats using trip_modes + trip_stats
+        print("\nPer-mode trip statistics:")
+        print(f"  {'Mode':<10} {'Trips':>6} {'Med spd':>8} {'P95 spd':>8} {'Med dist':>9} {'Med dur':>8} {'Med dt':>7}")
+        for mode in mode_counts.index:
+            mode_tks = {tk for tk, (m, _) in trip_modes.items() if m == mode}
+            mode_stats = stats_df[stats_df["trip_key"].isin(mode_tks)]
+            if len(mode_stats) == 0:
+                continue
+            print(f"  {mode:<10} {len(mode_stats):>6} "
+                  f"{mode_stats['med_speed'].median():>7.1f} "
+                  f"{mode_stats['p95_speed'].median():>7.1f} "
+                  f"{mode_stats['dist_km'].median():>8.1f} "
+                  f"{mode_stats['dur_min'].median():>7.1f} "
+                  f"{mode_stats['med_dt'].median():>6.1f}")
 
         return trip_modes, point_preds
 
