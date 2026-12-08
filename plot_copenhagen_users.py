@@ -236,9 +236,12 @@ def make_user_map(uid, udf, labels, out_path, user_idx):
         fake_time = (base_time + pd.Timedelta(seconds=i)).isoformat()
         real_time = row["t"].strftime("%Y-%m-%d %H:%M:%S")
 
-        if is_move[i]:
+        if is_move[i] and trip_ids[i] >= 0:
             color = trip_color_map.get(trip_ids[i], "blue")
             label = f"Trip {trip_ids[i]}"
+        elif is_move[i]:
+            color = "lightgray"
+            label = "Move (filtered)"
         else:
             color = "gray"
             label = f"Stop {labels[i]}"
@@ -253,7 +256,7 @@ def make_user_map(uid, udf, labels, out_path, user_idx):
                 "iconstyle": {
                     "fillColor": color, "fillOpacity": 0.8,
                     "stroke": "true", "color": color,
-                    "radius": 6 if is_move[i] else 4,
+                    "radius": 6 if (is_move[i] and trip_ids[i] >= 0) else 3,
                 },
             },
         })
