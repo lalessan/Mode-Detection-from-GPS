@@ -38,7 +38,9 @@ python train.py    --variant full --split all        # reproduce validate_pipeli
 python evaluate.py --variant full --split all
 python train.py    --variant full                    # held-out people
 python evaluate.py --variant full
-# optional ablation: repeat train/evaluate with --variant gtfs and --variant motion
+# optional ablation (minutes each, reuses the full caches):
+python train.py --variant gtfs   && python evaluate.py --variant gtfs
+python train.py --variant motion && python evaluate.py --variant motion
 python summarize.py
 ```
 
@@ -50,7 +52,17 @@ python summarize.py
 
 The GTFS directory must contain both the IDFM feed and the SNCF Transilien/RER feed (`experiments.md`, Run 2026-12-03a).
 
-`train.py` caches intermediate features in `models/fit_cache_<variant>_<split>/`, in the same format as `checkpoints/fit_steps/`. Pass `--fresh` after changing the data or the settings.
+### What gets computed once
+
+The expensive part is looking up every GPS point against the GTFS stops and the OSM networks. It is cached so it doesn't run again:
+
+| Cache | Filled by | Reused by |
+|---|---|---|
+| `models/fit_cache_<variant>_<split>/` | the first `train.py` of that variant and split | later `train.py` runs (only the classifier is retrained); `evaluate.py --split all` Level 4 |
+| `fit_cache_full_<split>/` | `train.py --variant full` | `--variant gtfs` (movement + stop features) and `--variant motion` (movement features). Train `full` first and the other variants take minutes. |
+| `models/eval_cache/<variant>_<split>_<model hash>/` | the first `evaluate.py` of a model | Level 3 and Level 4 share one GPS preprocessing; reruns (e.g. `--postprocess`) skip feature extraction |
+
+Retraining a model changes its hash, so evaluation never uses features from an older model. The speed thresholds from the first fit are stored in `speed_thresholds.json` and restored when caches are reused; without this the package would recompute them from already-filtered GPS. `train.py --fresh` and `evaluate.py --no-cache` recompute everything.
 
 ## Outputs
 

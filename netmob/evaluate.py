@@ -16,19 +16,27 @@ Two ways to run it:
                    training). Level 3 uses predict_proba per trip; Level 4 uses
                    predict(segment=True), i.e. the path used on Copenhagen data.
 
+Features are computed once per model and cached in
+``models/eval_cache/<variant>_<split>_<model hash>/``: Level 3 and Level 4 share
+the preprocessed GPS, and a rerun (e.g. with --postprocess) skips feature
+extraction. Retraining the model changes its hash, so stale caches are never used.
+
 Outputs go to ``outputs/<variant>[_alltrain][_pp]/``. Figures are drawn by
 ``figures.py`` from the CSVs (rerun ``python figures.py`` to restyle).
 
 Usage:
-    python evaluate.py --variant full [--split heldout|all] [--postprocess] [--skip-level4]
+    python evaluate.py --variant full [--split heldout|all] [--postprocess] [--skip-level4] [--no-cache]
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import time
+from contextlib import contextmanager
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -58,23 +66,114 @@ def level3_from_oof(variant: str) -> pd.DataFrame:
                          "pred": oof["pred_label"], "confidence": oof["confidence"]})
 
 
-def level3_heldout(model, gps, trips) -> pd.DataFrame:
+# ── Feature extraction, once per model ────────────────────────────────
+
+class FeatureCache:
+    """Feature tables for one trained model; keyed by the model file's hash."""
+
+    def __init__(self, variant: str, split: str, model_file: Path, enabled: bool = True):
+        tag = hashlib.sha1(Path(model_file).read_bytes()).hexdigest()[:12]
+        self.dir = C.MODELS_DIR / "eval_cache" / f"{variant}_{split}_{tag}"
+        self.enabled = enabled
+
+    def get(self, name: str, build) -> pd.DataFrame:
+        path = self.dir / name
+        if self.enabled and path.exists():
+            print(f"  using cached features: {path}")
+            return pd.read_parquet(path)
+        t0 = time.time()
+        df = build()
+        print(f"  features computed in {time.time() - t0:.0f}s")
+        if self.enabled:
+            self.dir.mkdir(parents=True, exist_ok=True)
+            df.to_parquet(path, index=False)
+        return df
+
+
+@contextmanager
+def all_candidate_columns(model):
+    """Keep every percentile column when extracting features.
+
+    The package drops non-selected percentile columns while merging; the
+    classifier only reads ``model._feature_list`` anyway, so keeping them
+    changes nothing except making the cached table model-agnostic.
+    """
+    saved = (model._optimal_percentiles, model._optimal_stop_percentiles)
+    model._optimal_percentiles = model._optimal_stop_percentiles = None
+    try:
+        yield
+    finally:
+        model._optimal_percentiles, model._optimal_stop_percentiles = saved
+
+
+class PreparedGPS:
+    """predict()-style preprocessing of the test GPS, done at most once."""
+
+    def __init__(self, model, gps: pd.DataFrame):
+        self.model, self.gps, self._prepared = model, gps, None
+
+    def get(self, keys: set[str] | None = None) -> pd.DataFrame:
+        if self._prepared is None:
+            t0 = time.time()
+            self._prepared = self.model._prepare_predict_gps(self.gps)
+            self._base = C.base_trip_key(self._prepared[C.TRIP_KEY])
+            print(f"  GPS preprocessed in {time.time() - t0:.0f}s "
+                  f"({self._prepared[C.TRIP_KEY].nunique():,} trip parts)")
+        if keys is None:
+            return self._prepared
+        return self._prepared[self._base.isin(keys).to_numpy()]
+
+
+def classify(model, feats: pd.DataFrame) -> np.ndarray:
+    X = feats.reindex(columns=model._feature_list, fill_value=0)
+    return model._model.predict_proba(X)
+
+
+def predict_segments(model, feats: pd.DataFrame) -> pd.DataFrame:
+    """Same as ModeDetector._predict_segmented, from precomputed segment features."""
+    proba = classify(model, feats)
+    classes = list(model._encoder.classes_)
+    result = pd.DataFrame({
+        "trip_key": feats["trip_key"].values,
+        "segment": feats["segment"].values,
+        "predicted_mode": np.array(classes)[proba.argmax(axis=1)],
+        "confidence": proba.max(axis=1),
+    })
+    if model.config.postprocess_enabled:
+        from modedetect.postprocessing import postprocess_segments
+        # Postprocessing merges segments and drops per-segment confidence;
+        # keep each trip's confidence from before the rules were applied.
+        trip_conf = result.groupby("trip_key")["confidence"].agg(trip_conf_min="min", trip_conf_mean="mean")
+        result = postprocess_segments(result, feats, model.config, proba=proba, class_names=classes)
+        result = result.merge(trip_conf, left_on="trip_key", right_index=True, how="left")
+    return result
+
+
+def pelt_tag(cfg) -> str:
+    fb = "_".join(str(v) for v in cfg.pelt_fallback_penalties)
+    return f"{cfg.pelt_model}_p{cfg.pelt_penalty}_j{cfg.pelt_jump}_m{cfg.pelt_min_size}_f{fb}"
+
+
+def level3_heldout(model, prepared: PreparedGPS, trips, cache: FeatureCache) -> pd.DataFrame:
     """Single-mode test trips, one prediction per trip (same trip definition as fit())."""
     extra = [c for c in C.GT_MODE_COLS[2:] if c in trips.columns]   # Mode_2..Mode_5
     single = trips[~trips[extra].notna().any(axis=1)] if extra else trips
     label = single[C.MAIN_MODE].replace(C.MODE_REMAP)
     single = single.assign(true=label)[~label.isin(C.MODE_DROP) & label.notna()]
-    single_gps = gps[gps[C.TRIP_KEY].isin(set(single[C.TRIP_KEY]))]
-    print(f"\nLevel 3 (held-out): {len(single):,} single-mode test trips, "
-          f"{single_gps[C.TRIP_KEY].nunique():,} with GPS")
+    keys = set(single[C.TRIP_KEY].astype(str))
+    print(f"\nLevel 3 (held-out): {len(single):,} single-mode test trips")
 
-    t0 = time.time()
-    proba = model.predict_proba(single_gps, segment=False)
-    print(f"  predicted in {time.time() - t0:.0f}s")
+    def build():
+        with all_candidate_columns(model):
+            return model._extract_trip_features(prepared.get(), model.config)
+    feats = cache.get("trip_features.parquet", build)
+    feats = feats[C.base_trip_key(feats["trip_key"]).isin(keys).to_numpy()]
+    print(f"  {C.base_trip_key(feats['trip_key']).nunique():,} trips with features")
 
     # Trips split at long GPS gaps come back in parts: average their probabilities.
     classes = list(model._encoder.classes_)
-    proba["base"] = C.base_trip_key(proba["trip_key"])
+    proba = pd.DataFrame(classify(model, feats), columns=classes)
+    proba["base"] = C.base_trip_key(feats["trip_key"]).values
     per_trip = proba.groupby("base")[classes].mean()
     pred = pd.DataFrame({"trip_key": per_trip.index, "pred": per_trip.idxmax(axis=1).values,
                          "confidence": per_trip.max(axis=1).values})
@@ -196,8 +295,8 @@ def level3_analysis(res, model, gps, trips, out) -> dict:
 
 # ── Level 4 ───────────────────────────────────────────────────────────
 
-def level4_segment_all(model, variant, gt_df) -> pd.DataFrame:
-    """Exactly validate_pipeline.level4_multimodal(): fit-checkpoint GPS + _predict_segmented."""
+def level4_segment_all(model, variant, gt_df, cache: FeatureCache) -> pd.DataFrame:
+    """validate_pipeline.level4_multimodal(): fit-checkpoint GPS + _predict_segmented."""
     ckpt = C.fit_cache_dir(variant, "all")
     gps_motion_ckpt = ckpt / "01_gps_motion.parquet"
     if not gps_motion_ckpt.exists():
@@ -224,7 +323,23 @@ def level4_segment_all(model, variant, gt_df) -> pd.DataFrame:
               "  preprocessing), so Level 4 here only covers single-mode trips.")
 
     model._ckpt_dir = ckpt
-    return model._predict_segmented(eval_gps, model.config)
+
+    def build():
+        with all_candidate_columns(model):
+            return model._extract_segmented_features(eval_gps, model.config)
+    feats = cache.get(f"segment_features_fitgps_{pelt_tag(model.config)}.parquet", build)
+    return predict_segments(model, feats)
+
+
+def level4_heldout(model, prepared: PreparedGPS, gt_df, cache: FeatureCache) -> pd.DataFrame:
+    """All in-scope test trips segmented, as predict(segment=True) does."""
+    keys = set(gt_df.loc[~gt_df["OOS"], "TRIP_KEY"])
+
+    def build():
+        with all_candidate_columns(model):
+            return model._extract_segmented_features(prepared.get(keys), model.config)
+    feats = cache.get(f"segment_features_{pelt_tag(model.config)}.parquet", build)
+    return predict_segments(model, feats)
 
 
 def level4_analysis(seg, gt_df, out) -> dict:
@@ -233,11 +348,13 @@ def level4_analysis(seg, gt_df, out) -> dict:
     seg.to_parquet(out / "level4_segment_predictions.parquet", index=False)
 
     seg["_seg_id"] = seg["trip_key"].astype(str) + "#" + seg["segment"].astype(str)
+    conf_min_col, conf_mean_col = (("trip_conf_min", "trip_conf_mean") if "trip_conf_min" in seg.columns
+                                   else ("confidence", "confidence"))
     trip_agg = seg.groupby("TRIP_KEY").agg(
         PRED_SET=("predicted_mode", lambda s: set(s.dropna())),
         n_segments=("_seg_id", "nunique"),
-        conf_min=("confidence", "min"),
-        conf_mean=("confidence", "mean"),
+        conf_min=(conf_min_col, "min"),
+        conf_mean=(conf_mean_col, "mean"),
     ).reset_index()
 
     merged = trip_agg.merge(gt_df, on="TRIP_KEY", how="inner")
@@ -302,14 +419,19 @@ def main() -> None:
     ap.add_argument("--postprocess", action="store_true",
                     help="apply the consistency rules after segment classification (off in validate_pipeline)")
     ap.add_argument("--skip-level4", action="store_true")
+    ap.add_argument("--no-cache", action="store_true", help="recompute features instead of using the cache")
     args = ap.parse_args()
     logging.basicConfig(level=logging.WARNING, format="%(name)s — %(message)s")
 
     out = C.output_dir(args.variant, args.split, args.postprocess)
     out.mkdir(parents=True, exist_ok=True)
 
-    model = ModeDetector.load(C.model_path(args.variant, args.split))
+    model_file = C.model_path(args.variant, args.split)
+    model = ModeDetector.load(model_file)
     C.apply_eval_settings(model, args.variant, postprocess=args.postprocess)
+    if model._hierarchical:
+        raise SystemExit("evaluate.py supports the flat model only (train without --hierarchical).")
+    cache = FeatureCache(args.variant, args.split, model_file, enabled=not args.no_cache)
 
     gps, trips = C.load_data("test" if args.split == "heldout" else "all")
     n_dup = int(trips[C.TRIP_KEY].duplicated().sum())
@@ -325,18 +447,22 @@ def main() -> None:
     metrics = {"variant": args.variant, "split": args.split, "description": C.VARIANTS[args.variant],
                "postprocess": args.postprocess}
 
+    # Preprocess the in-scope test GPS once; Level 3 and Level 4 both use it.
+    scope = set(gt_df.loc[~gt_df["OOS"], "TRIP_KEY"])
+    prepared = PreparedGPS(model, gps[gps[C.TRIP_KEY].astype(str).isin(scope)])
+
     print("\n" + "=" * 60 + "\nLEVEL 3: single-mode classification\n" + "=" * 60)
-    res = level3_from_oof(args.variant) if args.split == "all" else level3_heldout(model, gps, trips)
+    res = (level3_from_oof(args.variant) if args.split == "all"
+           else level3_heldout(model, prepared, trips, cache))
     metrics["level3"] = level3_analysis(res, model, gps, trips, out)
 
     if not args.skip_level4:
         print("\n" + "=" * 60 + "\nLEVEL 4: multi-modal (all trips segmented)\n" + "=" * 60)
         t0 = time.time()
         if args.split == "all":
-            seg = level4_segment_all(model, args.variant, gt_df)
+            seg = level4_segment_all(model, args.variant, gt_df, cache)
         else:
-            seg_gps = gps[gps[C.TRIP_KEY].astype(str).isin(set(gt_df.loc[~gt_df["OOS"], "TRIP_KEY"]))]
-            seg = model.predict(seg_gps, segment=True)
+            seg = level4_heldout(model, prepared, gt_df, cache)
         print(f"  segmented + predicted in {time.time() - t0:.0f}s")
         metrics["level4"] = level4_analysis(seg, gt_df, out)
 
