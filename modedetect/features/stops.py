@@ -26,8 +26,24 @@ logger = logging.getLogger(__name__)
 
 EARTH_RADIUS_M = 6_371_000.0
 
-# GTFS route type mapping
+# GTFS route type mapping (basic types)
 ROUTE_TYPE_NAMES = {0: "tram", 1: "metro", 2: "rail", 3: "bus"}
+
+# Extended GTFS route types → basic type
+# See https://gtfs.org/documentation/schedule/reference/#routestxt
+EXTENDED_TO_BASIC = {}
+for _rt in range(100, 200):  # 100-199: rail variants → 2
+    EXTENDED_TO_BASIC[_rt] = 2
+for _rt in range(400, 500):  # 400-499: metro/subway variants → 1
+    EXTENDED_TO_BASIC[_rt] = 1
+for _rt in range(700, 800):  # 700-799: bus variants → 3
+    EXTENDED_TO_BASIC[_rt] = 3
+for _rt in range(900, 1000):  # 900-999: tram variants → 0
+    EXTENDED_TO_BASIC[_rt] = 0
+for _rt in range(200, 300):  # 200-299: coach → 3 (bus-like)
+    EXTENDED_TO_BASIC[_rt] = 3
+EXTENDED_TO_BASIC[1700] = 1  # misc subway
+del _rt
 
 
 # ── BallTree construction ────────────────────────────────────────────
@@ -794,6 +810,18 @@ def load_gtfs_stops(gtfs_dir: Path) -> pd.DataFrame:
         st = pd.concat(all_stop_times, ignore_index=True).drop_duplicates()
         routes = pd.concat(all_routes, ignore_index=True).drop_duplicates(subset=["route_id"])
         trips = pd.concat(all_trips, ignore_index=True).drop_duplicates()
+
+        # Normalize extended GTFS route types to basic types (0-3)
+        raw_types = routes["route_type"].unique()
+        extended = [int(rt) for rt in raw_types if int(rt) in EXTENDED_TO_BASIC]
+        if extended:
+            routes["route_type"] = routes["route_type"].apply(
+                lambda rt: EXTENDED_TO_BASIC.get(int(rt), int(rt))
+            )
+            logger.info("Normalized %d extended GTFS route types to basic types.", len(extended))
+
+        rt_counts = routes["route_type"].value_counts().to_dict()
+        logger.info("GTFS route types (after normalization): %s", rt_counts)
 
         stop_routes = st.merge(trips, on="trip_id").merge(routes[["route_id", "route_type"]], on="route_id")
 
