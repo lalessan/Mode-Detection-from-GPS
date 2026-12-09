@@ -16,15 +16,15 @@ Usage:
 import argparse
 import json
 import logging
+import os
 from datetime import date
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-logging.basicConfig(level=logging.WARNING, format="%(asctime)s  %(levelname)-8s  %(name)s  %(message)s")
-logger = logging.getLogger("debug_pp")
-logger.setLevel(logging.INFO)
+os.environ["TQDM_DISABLE"] = "1"
+logging.basicConfig(level=logging.CRITICAL)
 
 
 def select_gtfs_dir(gtfs_base, year, month):
@@ -67,19 +67,21 @@ def main():
     print(f"Loading existing predictions: {args.output}")
     df = pd.read_parquet(args.output)
     subway = df[df["predicted_mode"] == "SUBWAY"]
-    subway_trips = subway["trip_id"].unique()
-    print(f"Found {len(subway)} SUBWAY points across {len(subway_trips)} trip_ids")
+    print(f"Found {len(subway)} SUBWAY points")
 
-    sample_trip_ids = subway_trips[:args.n_trips]
-    sample_df = df[df["trip_id"].isin(sample_trip_ids)].copy()
-    move_df = sample_df[sample_df["state"] == "move"].copy()
+    # trip_id is NOT unique across users — must filter on (aid, trip_id) pairs
+    subway_pairs = subway[["aid", "trip_id"]].drop_duplicates().head(args.n_trips)
+    print(f"Sampling {len(subway_pairs)} (aid, trip_id) pairs with SUBWAY predictions")
+
+    move_df = df.merge(subway_pairs, on=["aid", "trip_id"], how="inner")
+    move_df = move_df[move_df["state"] == "move"].copy()
 
     move_df["trip_key"] = (
         move_df["aid"].astype(str) + "_trip_" + move_df["trip_id"].astype(int).astype(str)
     )
     move_df["timestamp"] = move_df["t"]
 
-    print(f"Sample: {args.n_trips} trips, {len(move_df)} move points")
+    print(f"Sample: {len(subway_pairs)} trips, {len(move_df)} move points")
     for tk in move_df["trip_key"].unique():
         tk_df = move_df[move_df["trip_key"] == tk]
         print(f"  {tk}: {len(tk_df)} pts, existing modes: {tk_df['predicted_mode'].value_counts().to_dict()}")
@@ -88,7 +90,6 @@ def main():
     from modedetect import ModeDetector, ModeDetectConfig
 
     print(f"\nLoading model: {args.model}")
-    logging.getLogger("modedetect").setLevel(logging.WARNING)
     model = ModeDetector.load(args.model)
 
     model.config.col_latitude = "latitude"
@@ -126,10 +127,7 @@ def main():
     gps = model._prepare_predict_gps(gps_for_model)
     print(f"After preprocessing: {len(gps)} points, {gps['trip_key'].nunique()} trip_keys")
 
-    # Quiet library logging during feature extraction
-    logging.getLogger("modedetect").setLevel(logging.WARNING)
     features_df = model._extract_segmented_features(gps, cfg)
-    logging.getLogger("modedetect").setLevel(logging.INFO)
     print(f"Features: {features_df.shape[0]} segments, {features_df.shape[1]} columns")
 
     # Check endpoint columns
@@ -139,17 +137,12 @@ def main():
     present = [c for c in ep_cols if c in features_df.columns]
     missing = [c for c in ep_cols if c not in features_df.columns]
 
-    logger.info("\n=== ENDPOINT FEATURES ===")
-    logger.info("PRESENT: %s", present)
-    logger.info("MISSING: %s", missing)
-
-    if present:
-        logger.info("\nEndpoint feature values per segment:")
-        id_cols = ["trip_key", "segment"]
-        print(features_df[id_cols + present].to_string())
-    else:
-        logger.error("NO endpoint features computed! This is why the constraint doesn't fire.")
-        logger.info("All columns: %s", sorted(features_df.columns.tolist()))
+    print(f"\nEndpoint features PRESENT: {present}")
+    if missing:
+        print(f"Endpoint features MISSING: {missing}")
+    if not present:
+        print("ERROR: NO endpoint features — constraint cannot fire!")
+        print(f"All columns: {sorted(features_df.columns.tolist())}")
 
     # ── Step 4: Run XGBoost + postprocessing ─────────────────────────
     X = features_df.reindex(columns=model._feature_list, fill_value=0)
