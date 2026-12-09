@@ -726,9 +726,21 @@ def plot_transit_endpoints(seg_stats: pd.DataFrame, out_dir: Path,
     if gtfs_dir:
         try:
             from modedetect.features.stops import load_gtfs_stops
-            stops = load_gtfs_stops(gtfs_dir)
-            metro_stops = stops[stops["route_type_set"].apply(lambda s: 1 in s if isinstance(s, set) else False)]
-            rail_stops = stops[stops["route_type_set"].apply(lambda s: 2 in s if isinstance(s, set) else False)]
+
+            # Historical GTFS: zip files may be in subdirectories
+            gtfs_load_dir = gtfs_dir
+            if not list(gtfs_dir.glob("*.zip")):
+                subdirs = [d for d in sorted(gtfs_dir.iterdir()) if d.is_dir() and list(d.glob("*.zip"))]
+                if subdirs:
+                    gtfs_load_dir = subdirs[-1]
+                    print(f"  GTFS: using {gtfs_load_dir.name} (latest period with zips)")
+
+            stops = load_gtfs_stops(gtfs_load_dir)
+            print(f"  GTFS loaded: {len(stops)} stops")
+
+            metro_stops = stops[stops["route_type_set"].apply(lambda s: 1 in s if isinstance(s, (list, set)) else False)]
+            rail_stops = stops[stops["route_type_set"].apply(lambda s: 2 in s if isinstance(s, (list, set)) else False)]
+            print(f"  Metro stops: {len(metro_stops)}, Rail stops: {len(rail_stops)}")
 
             if len(metro_stops) > 0:
                 fg_metro = folium.FeatureGroup(name=f"Metro stations ({len(metro_stops)})", show=True)
@@ -751,6 +763,7 @@ def plot_transit_endpoints(seg_stats: pd.DataFrame, out_dir: Path,
                 fg_rail.add_to(m)
         except Exception as e:
             print(f"  Could not load GTFS stations: {e}")
+            import traceback; traceback.print_exc()
 
     folium.LayerControl(collapsed=False).add_to(m)
     out_path = out_dir / "validation_transit_endpoints.html"
