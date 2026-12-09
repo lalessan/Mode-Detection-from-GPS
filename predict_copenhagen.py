@@ -680,24 +680,23 @@ def process_month(
         conf_vals = matched["confidence"].to_numpy(dtype=float)
 
         if df is not None:
-            # Map predictions back to df (ckpt1) via timestamp join.
-            # trips_df.index may not correspond to df.index (ckpt2 has fresh index),
-            # so we match on the 't' timestamp column instead.
-            df_ts = df["t"].values
-            trips_ts = trips_df["t"].values
-
-            # Build a lookup: timestamp → position in trips_df
-            ts_to_pos = pd.Series(np.arange(len(trips_df)), index=trips_ts)
-            ts_to_pos = ts_to_pos[~ts_to_pos.index.duplicated(keep="first")]
-
-            # For each row in df, find matching position in trips_df
-            df_positions = ts_to_pos.reindex(df_ts)
-            has_match = df_positions.notna().values
-            positions = df_positions.values[has_match].astype(int)
+            # Map predictions back to df (ckpt1) via (aid, timestamp) join.
+            # Must scope by aid — timestamp alone causes cross-user leakage
+            # because different users share the same second.
+            trips_df["_pos"] = np.arange(len(trips_df))
+            lookup = trips_df[["aid", "t", "_pos"]].drop_duplicates(
+                subset=["aid", "t"], keep="first"
+            )
+            merged = df[["aid", "t"]].reset_index().merge(
+                lookup, on=["aid", "t"], how="left",
+            )
+            has_match = merged["_pos"].notna().values
+            positions = merged["_pos"].values[has_match].astype(int)
 
             df.loc[has_match, "predicted_mode"] = pred_vals[positions]
             df.loc[has_match, "segment"] = seg_vals[positions]
             df.loc[has_match, "confidence"] = conf_vals[positions]
+            trips_df.drop(columns=["_pos"], inplace=True)
         else:
             # No ckpt1 — build output from trips_df directly
             trips_df["predicted_mode"] = pred_vals
