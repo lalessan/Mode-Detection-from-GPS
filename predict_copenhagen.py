@@ -656,6 +656,7 @@ def process_month(
         proba["predicted_mode"] = proba[proba_cols].idxmax(axis=1)
         proba["confidence"] = proba[proba_cols].max(axis=1)
 
+        # Build per-point predictions from model output
         seg_gps = model.segmented_gps()
         seg_gps = seg_gps[["trip_key", "timestamp", "segment"]].copy()
         seg_preds = seg_gps.merge(
@@ -663,59 +664,41 @@ def process_month(
             on=["trip_key", "segment"], how="left",
         )
 
-        # Make segment numbers unique across gap-split sub-trips.
-        # The model splits "aid_trip_5" into "aid_trip_5__0", "aid_trip_5__1",
-        # each with segments starting at 0. Without renumbering, they collide
-        # in the output (both map back to trip_id=5, segment=0).
+        # Extract aid from model's trip_key ("uuid_trip_N__0" → "uuid")
+        seg_preds["aid"] = seg_preds["trip_key"].str.replace(r"_trip_.*$", "", regex=True)
+
+        # Make segment numbers unique within each original trip
+        # (gap-split sub-trips restart at segment 0)
         orig_trip = seg_preds["trip_key"].str.replace(r"__\d+$", "", regex=True)
-        seg_key = seg_preds["trip_key"].astype(str) + "_s" + seg_preds["segment"].astype(int).astype(str)
-        new_seg = pd.Series(np.nan, index=seg_preds.index)
-        for _, idx in orig_trip.groupby(orig_trip, sort=False):
-            codes, _ = pd.factorize(seg_key.loc[idx.index], sort=False)
-            new_seg.loc[idx.index] = codes
+        seg_key = seg_preds["trip_key"] + "_s" + seg_preds["segment"].astype(int).astype(str)
+        new_seg = seg_preds["segment"].copy()
+        for orig, grp in seg_preds.groupby(orig_trip, sort=False):
+            codes, _ = pd.factorize(seg_key.loc[grp.index], sort=False)
+            new_seg.loc[grp.index] = codes
         seg_preds["segment"] = new_seg
 
-        # Map back to original df via timestamp.
-        pred_map = seg_preds.set_index("timestamp")[
-            ["segment", "predicted_mode", "confidence"]
-        ]
-        pred_map = pred_map[~pred_map.index.duplicated(keep="first")]
-        trips_idx = trips_df.set_index("timestamp").index
-        matched = pred_map.reindex(trips_idx)
+        # Map predictions to output via (aid, timestamp) — one direct join
+        lookup = seg_preds[["aid", "timestamp", "segment", "predicted_mode", "confidence"]].copy()
+        lookup = lookup.rename(columns={"timestamp": "t"})
+        lookup = lookup.drop_duplicates(subset=["aid", "t"], keep="first")
 
-        # Convert to numpy to avoid ArrowStringArray vs float64 dtype clash
-        pred_vals = matched["predicted_mode"].to_numpy(dtype=object, na_value=pd.NA)
-        seg_vals = matched["segment"].to_numpy(dtype=float)
-        conf_vals = matched["confidence"].to_numpy(dtype=float)
+        out_target = df if df is not None else trips_df
+        out_target["predicted_mode"] = pd.array([pd.NA] * len(out_target), dtype="string")
+        out_target["segment"] = np.nan
+        out_target["confidence"] = np.nan
 
-        if df is not None:
-            # Map predictions back to df (ckpt1) via (aid, timestamp) join.
-            # Must scope by aid — timestamp alone causes cross-user leakage
-            # because different users share the same second.
-            trips_df["_pos"] = np.arange(len(trips_df))
-            lookup = trips_df[["aid", "t", "_pos"]].drop_duplicates(
-                subset=["aid", "t"], keep="first"
-            )
-            merged = df[["aid", "t"]].reset_index().merge(
-                lookup, on=["aid", "t"], how="left",
-            )
-            has_match = merged["_pos"].notna().values
-            positions = merged["_pos"].values[has_match].astype(int)
+        merged = out_target[["aid", "t"]].reset_index().merge(
+            lookup, on=["aid", "t"], how="left",
+        )
+        has_match = merged["predicted_mode"].notna().values
+        out_target.loc[has_match, "predicted_mode"] = merged.loc[has_match, "predicted_mode"].values
+        out_target.loc[has_match, "segment"] = merged.loc[has_match, "segment"].values
+        out_target.loc[has_match, "confidence"] = merged.loc[has_match, "confidence"].values
 
-            df.loc[has_match, "predicted_mode"] = pred_vals[positions]
-            df.loc[has_match, "segment"] = seg_vals[positions]
-            df.loc[has_match, "confidence"] = conf_vals[positions]
-            trips_df.drop(columns=["_pos"], inplace=True)
-        else:
-            # No ckpt1 — build output from trips_df directly
-            trips_df["predicted_mode"] = pred_vals
-            trips_df["segment"] = seg_vals
-            trips_df["confidence"] = conf_vals
+        n_classified = has_match.sum()
+        logger.info("  Classified %d/%d points", n_classified, len(out_target))
 
-        n_classified = matched["predicted_mode"].notna().sum()
-        logger.info("  Classified %d/%d move points", n_classified, len(trips_df))
-
-        mode_counts = matched["predicted_mode"].value_counts()
+        mode_counts = out_target["predicted_mode"].value_counts()
         for mode, count in mode_counts.head(7).items():
             logger.info("    %s: %d points", mode, count)
 
@@ -725,11 +708,12 @@ def process_month(
         traceback.print_exc()
 
     # Step 5: Save
+    save_df = df if df is not None else trips_df
     out_cols = ["aid", "latitude", "longitude", "t", "accuracy",
                 "state", "stop_id", "trip_id", "segment", "predicted_mode", "confidence"]
-    extra_cols = [c for c in df.columns if c not in out_cols
+    extra_cols = [c for c in save_df.columns if c not in out_cols
                   and c not in ("trip_key", "timestamp", "_drop")]
-    out_df = df[[c for c in out_cols + extra_cols if c in df.columns]]
+    out_df = save_df[[c for c in out_cols + extra_cols if c in save_df.columns]]
 
     out_df.to_parquet(out_path, index=False)
     elapsed = time.time() - t0
