@@ -165,32 +165,115 @@ def compute_trip_stats(df: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(stats)
 
 
+def aggregate_to_trips(seg_stats: pd.DataFrame) -> pd.DataFrame:
+    """Aggregate segment-level stats to trip-level using longest-leg rule.
+
+    The TU survey assigns one mode per trip based on the main transport mode.
+    We replicate this by picking the mode of the segment with the longest
+    distance within each trip.  Trip-level distance, duration and speed are
+    computed from the full trip (all segments combined).
+    """
+    trips = []
+    for tk, grp in seg_stats.groupby("trip_key", sort=False):
+        # Main mode = mode of the longest-distance segment
+        main_seg = grp.loc[grp["dist_km"].idxmax()]
+        main_mode = main_seg["mode"]
+
+        # Trip-level aggregates
+        total_dist = grp["dist_km"].sum()
+        total_dur = grp["duration_min"].sum()
+        # Distance-weighted average speed
+        if total_dist > 0:
+            avg_speed = total_dist / (total_dur / 60) if total_dur > 0 else 0
+        else:
+            avg_speed = 0
+
+        trips.append({
+            "trip_key": tk,
+            "aid": grp["aid"].iloc[0],
+            "mode": main_mode,
+            "tu_mode": map_to_tu_mode(main_mode),
+            "dist_km": total_dist,
+            "duration_min": total_dur,
+            "med_speed_kmh": avg_speed,
+            "dep_hour": grp["dep_hour"].iloc[0],
+            "dep_dow": grp["dep_dow"].iloc[0],
+            "start_lat": grp.iloc[0]["start_lat"],
+            "start_lon": grp.iloc[0]["start_lon"],
+            "end_lat": grp.iloc[-1]["end_lat"],
+            "end_lon": grp.iloc[-1]["end_lon"],
+            "n_segments": len(grp),
+            "n_points": grp["n_points"].sum(),
+        })
+
+    return pd.DataFrame(trips)
+
+
+def compute_distance_cap(trip_stats: pd.DataFrame) -> float:
+    """Estimate the max meaningful trip distance from the data bounding box."""
+    from modedetect._geo import haversine_m
+
+    lat_min, lat_max = trip_stats["start_lat"].quantile(0.01), trip_stats["start_lat"].quantile(0.99)
+    lon_min, lon_max = trip_stats["start_lon"].quantile(0.01), trip_stats["start_lon"].quantile(0.99)
+
+    # Diagonal of the bounding box
+    diag_km = haversine_m(
+        np.array([lat_min]), np.array([lon_min]),
+        np.array([lat_max]), np.array([lon_max]),
+    )[0] / 1000
+
+    print(f"\n  Data bounding box: lat [{lat_min:.2f}, {lat_max:.2f}], "
+          f"lon [{lon_min:.2f}, {lon_max:.2f}]")
+    print(f"  Bounding box diagonal: {diag_km:.0f} km")
+    return diag_km
+
+
 # ── Validation plots ─────────────────────────────────────────────────
 
-def plot_distance_distribution(trip_stats: pd.DataFrame, out_dir: Path):
-    """Compare trip distance distributions per mode against TU reference."""
+def plot_distance_distribution(trip_stats: pd.DataFrame, out_dir: Path,
+                               dist_cap_km: float | None = None):
+    """Compare trip distance distributions per mode against TU reference.
+
+    If dist_cap_km is set, bins beyond that distance are excluded and both
+    TU and GPS distributions are renormalized over the remaining bins.
+    """
+    # Determine which bins to show
+    if dist_cap_km is not None:
+        # Keep bins whose lower edge is below the cap
+        keep = [i for i, edge in enumerate(TU_DIST_EDGES[:-1]) if edge < dist_cap_km]
+    else:
+        keep = list(range(len(TU_DIST_BINS)))
+    bins_show = [TU_DIST_BINS[i] for i in keep]
+    edges_show = [TU_DIST_EDGES[i] for i in keep] + [TU_DIST_EDGES[keep[-1] + 1]]
+
     fig, axes = plt.subplots(2, 2, figsize=(14, 10))
-    fig.suptitle("Trip distance distribution: GPS predictions vs TU Copenhagen 2024",
+    cap_note = f" (capped at {dist_cap_km:.0f} km)" if dist_cap_km else ""
+    fig.suptitle(f"Trip distance distribution: GPS vs TU Copenhagen 2024{cap_note}",
                  fontsize=14, fontweight="bold")
 
-    for ax, (tu_mode, tu_dist) in zip(axes.flat, TU_DIST_BY_MODE.items()):
+    for ax, (tu_mode, tu_dist_full) in zip(axes.flat, TU_DIST_BY_MODE.items()):
         mode_trips = trip_stats[trip_stats["tu_mode"] == tu_mode]
+
+        # Renormalize TU distribution over kept bins
+        tu_dist = np.array([tu_dist_full[i] for i in keep])
+        tu_sum = tu_dist.sum()
+        tu_dist = tu_dist / tu_sum if tu_sum > 0 else tu_dist
 
         if len(mode_trips) == 0:
             ax.set_title(f"{tu_mode} (n=0)")
             continue
 
-        # Bin GPS predictions
-        gps_counts, _ = np.histogram(mode_trips["dist_km"], bins=TU_DIST_EDGES)
+        # Bin GPS predictions (only within kept range)
+        gps_counts, _ = np.histogram(mode_trips["dist_km"], bins=edges_show)
         gps_pct = gps_counts / gps_counts.sum() if gps_counts.sum() > 0 else gps_counts
 
-        x = np.arange(len(TU_DIST_BINS))
+        x = np.arange(len(bins_show))
         w = 0.35
 
         ax.bar(x - w/2, tu_dist, w, label="TU Copenhagen 2024", color="#2196F3", alpha=0.8)
         ax.bar(x + w/2, gps_pct, w, label=f"GPS (n={len(mode_trips)})", color="#FF9800", alpha=0.8)
         ax.set_xticks(x)
-        ax.set_xticklabels(TU_DIST_BINS, rotation=30, ha="right", fontsize=9)
+        ax.set_xticklabels(bins_show, rotation=30, ha="right", fontsize=9)
         ax.set_ylabel("Share of trips")
         ax.set_title(f"{tu_mode}")
         ax.legend(fontsize=8)
@@ -584,7 +667,7 @@ def plot_transit_endpoints(trip_stats: pd.DataFrame, out_dir: Path,
     print(f"  Saved {out_path}")
 
 
-def print_summary_table(trip_stats: pd.DataFrame):
+def print_summary_table(trip_stats: pd.DataFrame, dist_cap_km: float | None = None):
     """Print summary comparison table."""
     print("\n" + "=" * 80)
     print("VALIDATION SUMMARY: GPS predictions vs TU Copenhagen Area 2024")
@@ -608,18 +691,30 @@ def print_summary_table(trip_stats: pd.DataFrame):
     print(f"  GPS data:     {avg:.1f} km (median), {trip_stats['dist_km'].mean():.1f} km (mean)")
 
     # Distance distribution comparison per mode
-    print(f"\n── Distance distribution per mode (share of trips in each bin) ──")
+    # Determine which bins to show (within distance cap)
+    if dist_cap_km is not None:
+        keep = [i for i, edge in enumerate(TU_DIST_EDGES[:-1]) if edge < dist_cap_km]
+        cap_note = f" (renormalized, capped at {dist_cap_km:.0f} km)"
+    else:
+        keep = list(range(len(TU_DIST_BINS)))
+        cap_note = ""
+    bins_show = [TU_DIST_BINS[i] for i in keep]
+    edges_show = [TU_DIST_EDGES[i] for i in keep] + [TU_DIST_EDGES[keep[-1] + 1]]
+
+    print(f"\n── Distance distribution per mode{cap_note} ──")
     for mode in ["WALKING", "BIKE", "CAR", "COLLECTIVE"]:
         mode_trips = trip_stats[trip_stats["tu_mode"] == mode]
         if len(mode_trips) == 0:
             continue
-        gps_counts, _ = np.histogram(mode_trips["dist_km"], bins=TU_DIST_EDGES)
+        gps_counts, _ = np.histogram(mode_trips["dist_km"], bins=edges_show)
         gps_pct = gps_counts / gps_counts.sum() if gps_counts.sum() > 0 else gps_counts
-        tu_pct = TU_DIST_BY_MODE[mode]
+
+        tu_raw = np.array([TU_DIST_BY_MODE[mode][i] for i in keep])
+        tu_pct = tu_raw / tu_raw.sum() if tu_raw.sum() > 0 else tu_raw
 
         print(f"\n  {mode} (n={len(mode_trips)}):")
         print(f"    {'Bin':<12} {'TU':>6} {'GPS':>6} {'Diff':>6}")
-        for i, b in enumerate(TU_DIST_BINS):
+        for i, b in enumerate(bins_show):
             print(f"    {b:<12} {tu_pct[i]:>5.0%} {gps_pct[i]:>5.0%} {gps_pct[i]-tu_pct[i]:>+5.0%}")
 
     # Speed sanity check
@@ -652,31 +747,41 @@ def main():
     # Load data
     df = load_predictions(input_path)
 
-    # Compute trip-level stats
-    print("\nComputing trip statistics...")
-    trip_stats = compute_trip_stats(df)
-    print(f"  {len(trip_stats)} trips with predictions")
+    # Compute segment-level stats
+    print("\nComputing segment statistics...")
+    seg_stats = compute_trip_stats(df)
+    print(f"  {len(seg_stats)} segments with predictions")
 
-    # Print summary
-    print_summary_table(trip_stats)
+    # Aggregate to trip-level (longest-leg rule for main mode)
+    print("Aggregating to trip level (longest-leg main mode)...")
+    trip_stats = aggregate_to_trips(seg_stats)
+    print(f"  {len(trip_stats)} trips")
+
+    # Compute distance cap from bounding box
+    dist_cap_km = compute_distance_cap(trip_stats)
+
+    # Print summary (trip-level, with distance cap note)
+    print_summary_table(trip_stats, dist_cap_km=dist_cap_km)
 
     # Generate plots
     print("\nGenerating validation plots...")
-    plot_distance_distribution(trip_stats, out_dir)
+    plot_distance_distribution(trip_stats, out_dir, dist_cap_km=dist_cap_km)
     plot_modal_split(trip_stats, out_dir)
     plot_temporal_patterns(trip_stats, out_dir)
-    plot_speed_distributions(trip_stats, out_dir)
+    # Speed plots use segment-level data (more meaningful per-mode speeds)
+    plot_speed_distributions(seg_stats, out_dir)
     plot_distance_by_mode_boxplot(trip_stats, out_dir)
     plot_day_of_week(trip_stats, out_dir)
     plot_duration_by_mode(trip_stats, out_dir)
-    plot_speed_vs_distance(trip_stats, out_dir)
+    plot_speed_vs_distance(seg_stats, out_dir)
     plot_transit_endpoints(trip_stats, out_dir,
                            gtfs_dir=Path(args.gtfs_dir) if args.gtfs_dir else None)
 
-    # Save trip stats for further analysis
-    stats_path = out_dir / "trip_stats.parquet"
-    trip_stats.to_parquet(stats_path, index=False)
-    print(f"\nTrip stats saved to {stats_path}")
+    # Save both levels for further analysis
+    seg_stats.to_parquet(out_dir / "segment_stats.parquet", index=False)
+    trip_stats.to_parquet(out_dir / "trip_stats.parquet", index=False)
+    print(f"\nSegment stats saved to {out_dir}/segment_stats.parquet")
+    print(f"Trip stats saved to {out_dir}/trip_stats.parquet")
     print(f"Plots saved to {out_dir}/")
 
 
