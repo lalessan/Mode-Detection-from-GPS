@@ -663,13 +663,22 @@ def process_month(
             on=["trip_key", "segment"], how="left",
         )
 
+        # Make segment numbers unique across gap-split sub-trips.
+        # The model splits "aid_trip_5" into "aid_trip_5__0", "aid_trip_5__1",
+        # each with segments starting at 0. Without renumbering, they collide
+        # in the output (both map back to trip_id=5, segment=0).
+        orig_trip = seg_preds["trip_key"].str.replace(r"__\d+$", "", regex=True)
+        seg_key = seg_preds["trip_key"].astype(str) + "_s" + seg_preds["segment"].astype(int).astype(str)
+        new_seg = pd.Series(np.nan, index=seg_preds.index)
+        for _, idx in orig_trip.groupby(orig_trip, sort=False):
+            codes, _ = pd.factorize(seg_key.loc[idx.index], sort=False)
+            new_seg.loc[idx.index] = codes
+        seg_preds["segment"] = new_seg
+
         # Map back to original df via timestamp.
-        # The model may split trip_keys at gaps (e.g. "key__0", "key__1"),
-        # so we match on timestamp alone after restricting to move points.
         pred_map = seg_preds.set_index("timestamp")[
             ["segment", "predicted_mode", "confidence"]
         ]
-        # Deduplicate: if two split-trips share a timestamp, keep the one with a prediction
         pred_map = pred_map[~pred_map.index.duplicated(keep="first")]
         trips_idx = trips_df.set_index("timestamp").index
         matched = pred_map.reindex(trips_idx)
