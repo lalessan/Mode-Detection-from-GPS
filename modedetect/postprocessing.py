@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 # Station endpoint constraint thresholds (meters)
 EP_THRESHOLDS = {
     "SUBWAY":  ("METRO_DIST_EP_MAX_M", 300.0),
-    "TRAIN":   ("TRAIN_DIST_EP_MAX_M", 1000.0),
+    "TRAIN":   ("TRAIN_DIST_EP_MAX_M", 300.0),
     "TRAMWAY": ("TRAM_DIST_EP_MAX_M",  300.0),
 }
 
