@@ -1,0 +1,5 @@
+# modedetect, pinned to the commit used for the report
+modedetect @ git+https://github.com/lalessan/modedetect.git@afd153a
+python-dotenv
+matplotlib
+tabulate
