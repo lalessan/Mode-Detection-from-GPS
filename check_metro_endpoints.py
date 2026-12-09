@@ -123,15 +123,17 @@ def main():
         print("No SUBWAY predictions — nothing to check.")
         return
 
-    # Determine grouping columns
+    # Determine grouping columns — must include aid since trip_id repeats across users
     if "trip_key" in df.columns:
-        trip_col = "trip_key"
+        id_cols = ["trip_key"]
+    elif "aid" in df.columns and "trip_id" in df.columns:
+        id_cols = ["aid", "trip_id"]
     elif "trip_id" in df.columns:
-        trip_col = "trip_id"
+        id_cols = ["trip_id"]
     else:
-        trip_col = "aid"
+        id_cols = ["aid"]
 
-    group_cols = [trip_col, "segment"] if has_segment else [trip_col]
+    group_cols = id_cols + (["segment"] if has_segment else [])
 
     if ts_col is None:
         print("WARNING: no timestamp column found, using row order")
