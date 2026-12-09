@@ -8,6 +8,7 @@ Each figure is saved as PNG (300 dpi) and PDF (vector, for the report).
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 import matplotlib
@@ -16,6 +17,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from matplotlib import font_manager
 from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.patches import FancyBboxPatch
 
@@ -30,8 +32,15 @@ SERIES = ["#257de0", "#f47230", "#00b894"]   # categorical slots 1-3: blue, oran
 SEQ = LinearSegmentedColormap.from_list(
     "seq_blue", ["#f4f8fd", "#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"])
 
+# Use the first installed font; never ask matplotlib for a missing one
+# (each miss logs a warning per text element).
+logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)
+_installed = {f.name for f in font_manager.fontManager.ttflist}
+FONT = next((f for f in ["Helvetica Neue", "Helvetica", "Arial", "Liberation Sans", "DejaVu Sans"]
+             if f in _installed), "DejaVu Sans")
+
 plt.rcParams.update({
-    "font.family": ["Helvetica Neue", "Helvetica", "Arial", "DejaVu Sans"],
+    "font.family": FONT,
     "font.size": 9.5,
     "text.color": TEXT,
     "axes.labelcolor": TEXT,
