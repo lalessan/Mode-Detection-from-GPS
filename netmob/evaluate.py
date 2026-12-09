@@ -99,7 +99,9 @@ def person_bootstrap(res: pd.DataFrame, seed: int = 0) -> dict:
 
 def level3_analysis(res, model, gps, trips, out) -> dict:
     res = res.copy()
-    person = trips.assign(k=trips[C.TRIP_KEY].astype(str)).set_index("k")[C.PERSON_ID].astype(str)
+    # trips_dataset.csv can repeat a KEY; one person per key is enough for the lookup
+    first = trips.drop_duplicates(C.TRIP_KEY)
+    person = first.assign(k=first[C.TRIP_KEY].astype(str)).set_index("k")[C.PERSON_ID].astype(str)
     res["person"] = res["trip_key"].map(person)
     res["distance_m"] = res["trip_key"].map(C.trip_length_m(gps[gps[C.TRIP_KEY].astype(str).isin(set(res["trip_key"]))]))
     res.to_parquet(out / "level3_predictions.parquet", index=False)
@@ -292,6 +294,11 @@ def main() -> None:
     C.apply_eval_settings(model, args.variant, postprocess=args.postprocess)
 
     gps, trips = C.load_data("test" if args.split == "heldout" else "all")
+    n_dup = int(trips[C.TRIP_KEY].duplicated().sum())
+    if n_dup:
+        n_keys = int(trips.loc[trips[C.TRIP_KEY].duplicated(keep=False), C.TRIP_KEY].nunique())
+        print(f"  NOTE: trips_dataset.csv has {n_dup:,} extra rows for {n_keys:,} repeated KEYs "
+              f"(kept as in validate_pipeline.py)")
     gt_df = C.build_gt_sets(trips)
     gt_df["TRIP_KEY"] = gt_df["TRIP_KEY"].astype(str)
     print(f"[{args.variant}/{args.split}] {trips[C.PERSON_ID].nunique():,} people, "
