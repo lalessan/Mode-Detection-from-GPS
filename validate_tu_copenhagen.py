@@ -40,6 +40,13 @@ TU_MODAL_SPLIT = {
     "COLLECTIVE": 0.145,  # train + bus + combinations
 }
 
+# Overall TU distance distribution (Table 11a marginals, computed from mode shares)
+TU_DIST_OVERALL = np.zeros(len(TU_DIST_BINS))
+for _m, _s in TU_MODAL_SPLIT.items():
+    TU_DIST_OVERALL += _s * np.array(TU_DIST_BY_MODE[_m])
+# Normalize (rounding may leave sum slightly off 1)
+TU_DIST_OVERALL = TU_DIST_OVERALL / TU_DIST_OVERALL.sum()
+
 # Table 3: Average mileage by mode (km/pers/day, excl. commercial transport)
 TU_AVG_MILEAGE = {
     "WALKING": 1.3,
@@ -230,54 +237,91 @@ def compute_distance_cap(trip_stats: pd.DataFrame) -> float:
 
 # ── Validation plots ─────────────────────────────────────────────────
 
-def plot_distance_distribution(trip_stats: pd.DataFrame, out_dir: Path,
-                               dist_cap_km: float | None = None):
-    """Compare trip distance distributions per mode against TU reference.
+def plot_overall_distance_distribution(trip_stats: pd.DataFrame, out_dir: Path):
+    """Step 1: Compare overall trip distance distribution (GPS vs TU).
 
-    If dist_cap_km is set, bins beyond that distance are excluded and both
-    TU and GPS distributions are renormalized over the remaining bins.
+    Shows the sampling bias — GPS data tends to have fewer short trips
+    and more medium-distance trips than the representative TU survey.
     """
-    # Determine which bins to show
-    if dist_cap_km is not None:
-        # Keep bins whose lower edge is below the cap
-        keep = [i for i, edge in enumerate(TU_DIST_EDGES[:-1]) if edge < dist_cap_km]
-    else:
-        keep = list(range(len(TU_DIST_BINS)))
-    bins_show = [TU_DIST_BINS[i] for i in keep]
-    edges_show = [TU_DIST_EDGES[i] for i in keep] + [TU_DIST_EDGES[keep[-1] + 1]]
-
-    fig, axes = plt.subplots(2, 2, figsize=(14, 10))
-    cap_note = f" (capped at {dist_cap_km:.0f} km)" if dist_cap_km else ""
-    fig.suptitle(f"Trip distance distribution: GPS vs TU Copenhagen 2024{cap_note}",
+    fig, ax = plt.subplots(figsize=(10, 6))
+    fig.suptitle("Overall trip distance distribution: GPS vs TU Copenhagen 2024",
                  fontsize=14, fontweight="bold")
 
-    for ax, (tu_mode, tu_dist_full) in zip(axes.flat, TU_DIST_BY_MODE.items()):
-        mode_trips = trip_stats[trip_stats["tu_mode"] == tu_mode]
+    # GPS overall
+    gps_counts, _ = np.histogram(trip_stats["dist_km"], bins=TU_DIST_EDGES)
+    gps_pct = gps_counts / gps_counts.sum()
 
-        # Renormalize TU distribution over kept bins
-        tu_dist = np.array([tu_dist_full[i] for i in keep])
-        tu_sum = tu_dist.sum()
-        tu_dist = tu_dist / tu_sum if tu_sum > 0 else tu_dist
+    x = np.arange(len(TU_DIST_BINS))
+    w = 0.35
+
+    ax.bar(x - w/2, TU_DIST_OVERALL, w, label="TU Copenhagen 2024", color="#2196F3", alpha=0.8)
+    ax.bar(x + w/2, gps_pct, w, label=f"GPS (n={len(trip_stats):,})", color="#FF9800", alpha=0.8)
+    ax.set_xticks(x)
+    ax.set_xticklabels(TU_DIST_BINS, rotation=30, ha="right", fontsize=10)
+    ax.set_ylabel("Share of trips")
+    ax.legend(fontsize=10)
+
+    # Add percentages
+    for i in range(len(TU_DIST_BINS)):
+        ax.text(i - w/2, TU_DIST_OVERALL[i] + 0.01, f"{TU_DIST_OVERALL[i]:.0%}",
+                ha="center", fontsize=8, color="#1565C0")
+        ax.text(i + w/2, gps_pct[i] + 0.01, f"{gps_pct[i]:.0%}",
+                ha="center", fontsize=8, color="#E65100")
+
+    plt.tight_layout()
+    out_path = out_dir / "validation_overall_distance.png"
+    fig.savefig(out_path, dpi=150, bbox_inches="tight")
+    print(f"  Saved {out_path}")
+    plt.close(fig)
+
+    return gps_pct
+
+
+def plot_distance_distribution(trip_stats: pd.DataFrame, out_dir: Path,
+                               gps_overall: np.ndarray | None = None):
+    """Step 2: Per-mode distance distributions, reweighted for sampling bias.
+
+    If gps_overall is provided, the GPS per-mode distributions are reweighted
+    so that the overall distance distribution matches TU.  This isolates
+    classification quality from the GPS sampling bias toward longer trips.
+    """
+    # Compute reweighting factors: w(bin) = TU_overall / GPS_overall
+    if gps_overall is not None:
+        weights = np.where(gps_overall > 0, TU_DIST_OVERALL / gps_overall, 0)
+        title_suffix = " (reweighted for distance bias)"
+    else:
+        weights = np.ones(len(TU_DIST_BINS))
+        title_suffix = ""
+
+    fig, axes = plt.subplots(2, 2, figsize=(14, 10))
+    fig.suptitle(f"Trip distance by mode: GPS vs TU Copenhagen 2024{title_suffix}",
+                 fontsize=14, fontweight="bold")
+
+    for ax, (tu_mode, tu_dist) in zip(axes.flat, TU_DIST_BY_MODE.items()):
+        mode_trips = trip_stats[trip_stats["tu_mode"] == tu_mode]
 
         if len(mode_trips) == 0:
             ax.set_title(f"{tu_mode} (n=0)")
             continue
 
-        # Bin GPS predictions (only within kept range)
-        gps_counts, _ = np.histogram(mode_trips["dist_km"], bins=edges_show)
-        gps_pct = gps_counts / gps_counts.sum() if gps_counts.sum() > 0 else gps_counts
+        # Bin GPS predictions
+        gps_counts, _ = np.histogram(mode_trips["dist_km"], bins=TU_DIST_EDGES)
 
-        x = np.arange(len(bins_show))
+        # Apply reweighting
+        gps_weighted = gps_counts.astype(float) * weights
+        gps_pct = gps_weighted / gps_weighted.sum() if gps_weighted.sum() > 0 else gps_weighted
+
+        x = np.arange(len(TU_DIST_BINS))
         w = 0.35
 
         ax.bar(x - w/2, tu_dist, w, label="TU Copenhagen 2024", color="#2196F3", alpha=0.8)
         ax.bar(x + w/2, gps_pct, w, label=f"GPS (n={len(mode_trips)})", color="#FF9800", alpha=0.8)
         ax.set_xticks(x)
-        ax.set_xticklabels(bins_show, rotation=30, ha="right", fontsize=9)
+        ax.set_xticklabels(TU_DIST_BINS, rotation=30, ha="right", fontsize=9)
         ax.set_ylabel("Share of trips")
         ax.set_title(f"{tu_mode}")
         ax.legend(fontsize=8)
-        ax.set_ylim(0, max(max(tu_dist), max(gps_pct)) * 1.2 if gps_counts.sum() > 0 else 1)
+        ax.set_ylim(0, max(max(tu_dist), max(gps_pct)) * 1.2 if gps_weighted.sum() > 0 else 1)
 
     plt.tight_layout()
     out_path = out_dir / "validation_distance_distribution.png"
@@ -667,7 +711,7 @@ def plot_transit_endpoints(trip_stats: pd.DataFrame, out_dir: Path,
     print(f"  Saved {out_path}")
 
 
-def print_summary_table(trip_stats: pd.DataFrame, dist_cap_km: float | None = None):
+def print_summary_table(trip_stats: pd.DataFrame):
     """Print summary comparison table."""
     print("\n" + "=" * 80)
     print("VALIDATION SUMMARY: GPS predictions vs TU Copenhagen Area 2024")
@@ -690,31 +734,30 @@ def print_summary_table(trip_stats: pd.DataFrame, dist_cap_km: float | None = No
     print(f"  TU reference: {TU_AVG_TRIP_LENGTH:.1f} km (mean)")
     print(f"  GPS data:     {avg:.1f} km (median), {trip_stats['dist_km'].mean():.1f} km (mean)")
 
-    # Distance distribution comparison per mode
-    # Determine which bins to show (within distance cap)
-    if dist_cap_km is not None:
-        keep = [i for i, edge in enumerate(TU_DIST_EDGES[:-1]) if edge < dist_cap_km]
-        cap_note = f" (renormalized, capped at {dist_cap_km:.0f} km)"
-    else:
-        keep = list(range(len(TU_DIST_BINS)))
-        cap_note = ""
-    bins_show = [TU_DIST_BINS[i] for i in keep]
-    edges_show = [TU_DIST_EDGES[i] for i in keep] + [TU_DIST_EDGES[keep[-1] + 1]]
+    # Overall distance distribution
+    gps_counts_all, _ = np.histogram(trip_stats["dist_km"], bins=TU_DIST_EDGES)
+    gps_overall = gps_counts_all / gps_counts_all.sum()
+    weights = np.where(gps_overall > 0, TU_DIST_OVERALL / gps_overall, 0)
 
-    print(f"\n── Distance distribution per mode{cap_note} ──")
+    print(f"\n── Overall distance distribution ──")
+    print(f"    {'Bin':<12} {'TU':>6} {'GPS':>6} {'Weight':>8}")
+    for i, b in enumerate(TU_DIST_BINS):
+        print(f"    {b:<12} {TU_DIST_OVERALL[i]:>5.0%} {gps_overall[i]:>5.0%} {weights[i]:>7.2f}x")
+
+    # Distance distribution comparison per mode (reweighted)
+    print(f"\n── Distance distribution per mode (reweighted for distance bias) ──")
     for mode in ["WALKING", "BIKE", "CAR", "COLLECTIVE"]:
         mode_trips = trip_stats[trip_stats["tu_mode"] == mode]
         if len(mode_trips) == 0:
             continue
-        gps_counts, _ = np.histogram(mode_trips["dist_km"], bins=edges_show)
-        gps_pct = gps_counts / gps_counts.sum() if gps_counts.sum() > 0 else gps_counts
-
-        tu_raw = np.array([TU_DIST_BY_MODE[mode][i] for i in keep])
-        tu_pct = tu_raw / tu_raw.sum() if tu_raw.sum() > 0 else tu_raw
+        gps_counts, _ = np.histogram(mode_trips["dist_km"], bins=TU_DIST_EDGES)
+        gps_weighted = gps_counts.astype(float) * weights
+        gps_pct = gps_weighted / gps_weighted.sum() if gps_weighted.sum() > 0 else gps_weighted
+        tu_pct = TU_DIST_BY_MODE[mode]
 
         print(f"\n  {mode} (n={len(mode_trips)}):")
         print(f"    {'Bin':<12} {'TU':>6} {'GPS':>6} {'Diff':>6}")
-        for i, b in enumerate(bins_show):
+        for i, b in enumerate(TU_DIST_BINS):
             print(f"    {b:<12} {tu_pct[i]:>5.0%} {gps_pct[i]:>5.0%} {gps_pct[i]-tu_pct[i]:>+5.0%}")
 
     # Speed sanity check
@@ -757,15 +800,20 @@ def main():
     trip_stats = aggregate_to_trips(seg_stats)
     print(f"  {len(trip_stats)} trips")
 
-    # Compute distance cap from bounding box
-    dist_cap_km = compute_distance_cap(trip_stats)
+    # Compute bounding box info
+    compute_distance_cap(trip_stats)
 
-    # Print summary (trip-level, with distance cap note)
-    print_summary_table(trip_stats, dist_cap_km=dist_cap_km)
+    # Print summary (trip-level)
+    print_summary_table(trip_stats)
 
     # Generate plots
     print("\nGenerating validation plots...")
-    plot_distance_distribution(trip_stats, out_dir, dist_cap_km=dist_cap_km)
+
+    # Step 1: overall distance distribution (shows sampling bias)
+    gps_overall = plot_overall_distance_distribution(trip_stats, out_dir)
+
+    # Step 2: per-mode distance, reweighted for the overall distance bias
+    plot_distance_distribution(trip_stats, out_dir, gps_overall=gps_overall)
     plot_modal_split(trip_stats, out_dir)
     plot_temporal_patterns(trip_stats, out_dir)
     # Speed plots use segment-level data (more meaningful per-mode speeds)
