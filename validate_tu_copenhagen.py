@@ -59,6 +59,28 @@ TU_AVG_MILEAGE = {
 # Table 2: Average trip length = 9.6 km (excl. commercial transport)
 TU_AVG_TRIP_LENGTH = 9.6
 
+# Table 5 (approximate): Share of weekly trips by day of week (Copenhagen Area 2024)
+# Weekdays roughly equal, weekend lower (especially Sunday)
+TU_DOW_SHARE = {
+    0: 0.155,  # Mon
+    1: 0.160,  # Tue
+    2: 0.160,  # Wed
+    3: 0.155,  # Thu
+    4: 0.150,  # Fri
+    5: 0.120,  # Sat
+    6: 0.100,  # Sun
+}
+
+# Table 10 (approximate): Hourly departure distribution (Copenhagen Area 2024)
+# Two peaks: morning 7-9, afternoon 15-17
+TU_HOURLY_SHARE = np.array([
+    0.005, 0.003, 0.002, 0.002, 0.003, 0.010,  # 0-5
+    0.035, 0.070, 0.075, 0.055, 0.045, 0.050,  # 6-11
+    0.055, 0.055, 0.060, 0.080, 0.075, 0.055,  # 12-17
+    0.045, 0.040, 0.035, 0.030, 0.020, 0.010,  # 18-23
+])
+TU_HOURLY_SHARE = TU_HOURLY_SHARE / TU_HOURLY_SHARE.sum()  # normalize
+
 
 # ── Mode mapping ─────────────────────────────────────────────────────
 
@@ -237,33 +259,49 @@ def compute_distance_cap(trip_stats: pd.DataFrame) -> float:
 
 # ── Validation plots ─────────────────────────────────────────────────
 
-def plot_overall_distance_distribution(trip_stats: pd.DataFrame, out_dir: Path):
+def plot_overall_distance_distribution(trip_stats: pd.DataFrame, out_dir: Path,
+                                       dist_cap_km: float | None = None):
     """Step 1: Compare overall trip distance distribution (GPS vs TU).
 
     Shows the sampling bias — GPS data tends to have fewer short trips
     and more medium-distance trips than the representative TU survey.
+    If dist_cap_km is set, only bins with lower edge < cap are shown,
+    and both distributions are renormalized over those bins.
     """
+    # Determine which bins to show
+    if dist_cap_km is not None:
+        keep = [i for i, edge in enumerate(TU_DIST_EDGES[:-1]) if edge < dist_cap_km]
+    else:
+        keep = list(range(len(TU_DIST_BINS)))
+    bins_show = [TU_DIST_BINS[i] for i in keep]
+    edges_show = [TU_DIST_EDGES[i] for i in keep] + [TU_DIST_EDGES[keep[-1] + 1]]
+
     fig, ax = plt.subplots(figsize=(10, 6))
-    fig.suptitle("Overall trip distance distribution: GPS vs TU Copenhagen 2024",
+    cap_note = f" (trips < {dist_cap_km:.0f} km)" if dist_cap_km else ""
+    fig.suptitle(f"Overall trip distance distribution: GPS vs TU Copenhagen 2024{cap_note}",
                  fontsize=14, fontweight="bold")
 
-    # GPS overall
-    gps_counts, _ = np.histogram(trip_stats["dist_km"], bins=TU_DIST_EDGES)
+    # GPS overall (renormalized over kept bins)
+    gps_counts, _ = np.histogram(trip_stats["dist_km"], bins=edges_show)
     gps_pct = gps_counts / gps_counts.sum()
 
-    x = np.arange(len(TU_DIST_BINS))
+    # TU overall (renormalized over kept bins)
+    tu_kept = np.array([TU_DIST_OVERALL[i] for i in keep])
+    tu_pct = tu_kept / tu_kept.sum()
+
+    x = np.arange(len(bins_show))
     w = 0.35
 
-    ax.bar(x - w/2, TU_DIST_OVERALL, w, label="TU Copenhagen 2024", color="#2196F3", alpha=0.8)
+    ax.bar(x - w/2, tu_pct, w, label="TU Copenhagen 2024", color="#2196F3", alpha=0.8)
     ax.bar(x + w/2, gps_pct, w, label=f"GPS (n={len(trip_stats):,})", color="#FF9800", alpha=0.8)
     ax.set_xticks(x)
-    ax.set_xticklabels(TU_DIST_BINS, rotation=30, ha="right", fontsize=10)
+    ax.set_xticklabels(bins_show, rotation=30, ha="right", fontsize=10)
     ax.set_ylabel("Share of trips")
     ax.legend(fontsize=10)
 
     # Add percentages
-    for i in range(len(TU_DIST_BINS)):
-        ax.text(i - w/2, TU_DIST_OVERALL[i] + 0.01, f"{TU_DIST_OVERALL[i]:.0%}",
+    for i in range(len(bins_show)):
+        ax.text(i - w/2, tu_pct[i] + 0.01, f"{tu_pct[i]:.0%}",
                 ha="center", fontsize=8, color="#1565C0")
         ax.text(i + w/2, gps_pct[i] + 0.01, f"{gps_pct[i]:.0%}",
                 ha="center", fontsize=8, color="#E65100")
@@ -274,50 +312,70 @@ def plot_overall_distance_distribution(trip_stats: pd.DataFrame, out_dir: Path):
     print(f"  Saved {out_path}")
     plt.close(fig)
 
-    return gps_pct
+    # Return full-range gps_overall for reweighting (not capped)
+    gps_counts_full, _ = np.histogram(trip_stats["dist_km"], bins=TU_DIST_EDGES)
+    return gps_counts_full / gps_counts_full.sum()
 
 
 def plot_distance_distribution(trip_stats: pd.DataFrame, out_dir: Path,
-                               gps_overall: np.ndarray | None = None):
+                               gps_overall: np.ndarray | None = None,
+                               dist_cap_km: float | None = None):
     """Step 2: Per-mode distance distributions, reweighted for sampling bias.
 
     If gps_overall is provided, the GPS per-mode distributions are reweighted
     so that the overall distance distribution matches TU.  This isolates
     classification quality from the GPS sampling bias toward longer trips.
+    If dist_cap_km is set, bins beyond the cap are excluded and both
+    TU and GPS are renormalized.
     """
+    # Determine which bins to show
+    if dist_cap_km is not None:
+        keep = [i for i, edge in enumerate(TU_DIST_EDGES[:-1]) if edge < dist_cap_km]
+    else:
+        keep = list(range(len(TU_DIST_BINS)))
+    bins_show = [TU_DIST_BINS[i] for i in keep]
+    edges_show = [TU_DIST_EDGES[i] for i in keep] + [TU_DIST_EDGES[keep[-1] + 1]]
+
     # Compute reweighting factors: w(bin) = TU_overall / GPS_overall
     if gps_overall is not None:
-        weights = np.where(gps_overall > 0, TU_DIST_OVERALL / gps_overall, 0)
+        weights_full = np.where(gps_overall > 0, TU_DIST_OVERALL / gps_overall, 0)
+        weights = np.array([weights_full[i] for i in keep])
         title_suffix = " (reweighted for distance bias)"
     else:
-        weights = np.ones(len(TU_DIST_BINS))
+        weights = np.ones(len(keep))
         title_suffix = ""
 
+    cap_note = f", < {dist_cap_km:.0f} km" if dist_cap_km else ""
     fig, axes = plt.subplots(2, 2, figsize=(14, 10))
-    fig.suptitle(f"Trip distance by mode: GPS vs TU Copenhagen 2024{title_suffix}",
+    fig.suptitle(f"Trip distance by mode: GPS vs TU Copenhagen 2024{title_suffix}{cap_note}",
                  fontsize=14, fontweight="bold")
 
-    for ax, (tu_mode, tu_dist) in zip(axes.flat, TU_DIST_BY_MODE.items()):
+    for ax, (tu_mode, tu_dist_full) in zip(axes.flat, TU_DIST_BY_MODE.items()):
         mode_trips = trip_stats[trip_stats["tu_mode"] == tu_mode]
+
+        # Renormalize TU over kept bins
+        tu_dist = np.array([tu_dist_full[i] for i in keep])
+        tu_sum = tu_dist.sum()
+        tu_dist = tu_dist / tu_sum if tu_sum > 0 else tu_dist
 
         if len(mode_trips) == 0:
             ax.set_title(f"{tu_mode} (n=0)")
             continue
 
         # Bin GPS predictions
-        gps_counts, _ = np.histogram(mode_trips["dist_km"], bins=TU_DIST_EDGES)
+        gps_counts, _ = np.histogram(mode_trips["dist_km"], bins=edges_show)
 
         # Apply reweighting
         gps_weighted = gps_counts.astype(float) * weights
         gps_pct = gps_weighted / gps_weighted.sum() if gps_weighted.sum() > 0 else gps_weighted
 
-        x = np.arange(len(TU_DIST_BINS))
+        x = np.arange(len(bins_show))
         w = 0.35
 
         ax.bar(x - w/2, tu_dist, w, label="TU Copenhagen 2024", color="#2196F3", alpha=0.8)
         ax.bar(x + w/2, gps_pct, w, label=f"GPS (n={len(mode_trips)})", color="#FF9800", alpha=0.8)
         ax.set_xticks(x)
-        ax.set_xticklabels(TU_DIST_BINS, rotation=30, ha="right", fontsize=9)
+        ax.set_xticklabels(bins_show, rotation=30, ha="right", fontsize=9)
         ax.set_ylabel("Share of trips")
         ax.set_title(f"{tu_mode}")
         ax.legend(fontsize=8)
@@ -331,51 +389,29 @@ def plot_distance_distribution(trip_stats: pd.DataFrame, out_dir: Path,
 
 
 def plot_modal_split(trip_stats: pd.DataFrame, out_dir: Path):
-    """Compare modal split (by trips and by distance) against TU."""
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 6))
+    """Compare modal split (by trip count) against TU."""
+    fig, ax = plt.subplots(figsize=(8, 6))
     fig.suptitle("Modal split: GPS predictions vs TU Copenhagen 2024",
                  fontsize=14, fontweight="bold")
 
     modes = ["WALKING", "BIKE", "CAR", "COLLECTIVE"]
     tu_vals = [TU_MODAL_SPLIT[m] for m in modes]
 
-    # By trip count
     total = len(trip_stats)
     gps_vals = [len(trip_stats[trip_stats["tu_mode"] == m]) / total for m in modes]
 
     x = np.arange(len(modes))
     w = 0.35
-    ax1.bar(x - w/2, tu_vals, w, label="TU Copenhagen 2024", color="#2196F3", alpha=0.8)
-    ax1.bar(x + w/2, gps_vals, w, label="GPS predictions", color="#FF9800", alpha=0.8)
-    ax1.set_xticks(x)
-    ax1.set_xticklabels(modes)
-    ax1.set_ylabel("Share of trips")
-    ax1.set_title("Modal split (by trip count)")
-    ax1.legend()
+    ax.bar(x - w/2, tu_vals, w, label="TU Copenhagen 2024", color="#2196F3", alpha=0.8)
+    ax.bar(x + w/2, gps_vals, w, label="GPS predictions", color="#FF9800", alpha=0.8)
+    ax.set_xticks(x)
+    ax.set_xticklabels(modes)
+    ax.set_ylabel("Share of trips")
+    ax.legend()
 
-    # Add percentages
     for i, (tv, gv) in enumerate(zip(tu_vals, gps_vals)):
-        ax1.text(i - w/2, tv + 0.01, f"{tv:.0%}", ha="center", fontsize=8, color="#1565C0")
-        ax1.text(i + w/2, gv + 0.01, f"{gv:.0%}", ha="center", fontsize=8, color="#E65100")
-
-    # By distance (PKM)
-    total_km = trip_stats["dist_km"].sum()
-    gps_km_vals = [trip_stats[trip_stats["tu_mode"] == m]["dist_km"].sum() / total_km for m in modes]
-
-    # TU mileage split (Table 8, 2024): Walk 4.5%, Bike 9.7%, Car 63.7%, Collect.bus 3.5%, Train 17.1%
-    tu_km_vals = [0.045, 0.097, 0.637, 0.206]  # collective = bus + train
-
-    ax2.bar(x - w/2, tu_km_vals, w, label="TU Copenhagen 2024", color="#2196F3", alpha=0.8)
-    ax2.bar(x + w/2, gps_km_vals, w, label="GPS predictions", color="#FF9800", alpha=0.8)
-    ax2.set_xticks(x)
-    ax2.set_xticklabels(modes)
-    ax2.set_ylabel("Share of PKM")
-    ax2.set_title("Modal split (by distance/PKM)")
-    ax2.legend()
-
-    for i, (tv, gv) in enumerate(zip(tu_km_vals, gps_km_vals)):
-        ax2.text(i - w/2, tv + 0.01, f"{tv:.0%}", ha="center", fontsize=8, color="#1565C0")
-        ax2.text(i + w/2, gv + 0.01, f"{gv:.0%}", ha="center", fontsize=8, color="#E65100")
+        ax.text(i - w/2, tv + 0.01, f"{tv:.0%}", ha="center", fontsize=9, color="#1565C0")
+        ax.text(i + w/2, gv + 0.01, f"{gv:.0%}", ha="center", fontsize=9, color="#E65100")
 
     plt.tight_layout()
     out_path = out_dir / "validation_modal_split.png"
@@ -385,29 +421,28 @@ def plot_modal_split(trip_stats: pd.DataFrame, out_dir: Path):
 
 
 def plot_temporal_patterns(trip_stats: pd.DataFrame, out_dir: Path):
-    """Plot normalized hourly departure distribution per mode."""
+    """Plot hourly departure distribution: GPS (all modes) vs TU reference."""
     fig, ax = plt.subplots(figsize=(12, 6))
-    fig.suptitle("Temporal patterns: normalized hourly departure by mode",
+    fig.suptitle("Hourly departure distribution: GPS vs TU Copenhagen 2024",
                  fontsize=14, fontweight="bold")
 
-    colors = {"WALKING": "#f58231", "BIKE": "#4363d8", "CAR": "#3cb44b", "COLLECTIVE": "#911eb4"}
     hours = np.arange(24)
 
-    for mode in ["WALKING", "BIKE", "CAR", "COLLECTIVE"]:
-        mode_trips = trip_stats[trip_stats["tu_mode"] == mode]
-        if len(mode_trips) < 10:
-            continue
-        counts, _ = np.histogram(mode_trips["dep_hour"], bins=np.arange(25))
-        # Normalize to fraction of that mode's total
-        pct = counts / counts.sum()
-        ax.plot(hours, pct, label=f"{mode} (n={len(mode_trips)})",
-                color=colors.get(mode, "gray"), linewidth=2)
+    # TU reference (all modes combined)
+    ax.bar(hours - 0.2, TU_HOURLY_SHARE, 0.4, label="TU Copenhagen 2024",
+           color="#2196F3", alpha=0.7)
+
+    # GPS all modes
+    gps_counts, _ = np.histogram(trip_stats["dep_hour"], bins=np.arange(25))
+    gps_pct = gps_counts / gps_counts.sum()
+    ax.bar(hours + 0.2, gps_pct, 0.4, label=f"GPS (n={len(trip_stats):,})",
+           color="#FF9800", alpha=0.7)
 
     ax.set_xlabel("Hour of day")
-    ax.set_ylabel("Share of trips (within mode)")
+    ax.set_ylabel("Share of trips")
     ax.set_xticks(hours)
-    ax.legend()
-    ax.grid(True, alpha=0.3)
+    ax.legend(fontsize=10)
+    ax.grid(True, alpha=0.3, axis="y")
 
     plt.tight_layout()
     out_path = out_dir / "validation_temporal_patterns.png"
@@ -417,43 +452,66 @@ def plot_temporal_patterns(trip_stats: pd.DataFrame, out_dir: Path):
 
 
 def plot_speed_distributions(trip_stats: pd.DataFrame, out_dir: Path):
-    """Plot speed distributions per mode (box plots)."""
-    fig, ax = plt.subplots(figsize=(10, 6))
-    fig.suptitle("Median trip speed by predicted mode",
-                 fontsize=14, fontweight="bold")
+    """Plot speed distributions per mode as violin plots, sorted by median.
+
+    Horizontal dashed lines show TU-consistent expected median speeds.
+    """
+    # Expected median speeds (km/h) from TU/literature
+    tu_expected_speed = {
+        "WALKING": 5, "BIKE": 16, "BUS": 25, "CAR": 40,
+        "SUBWAY": 35, "TRAIN": 55,
+    }
+    colors_map = {"WALKING": "#f58231", "BIKE": "#4363d8", "CAR": "#3cb44b",
+                  "BUS": "#e6194b", "SUBWAY": "#911eb4", "TRAIN": "#42d4f4"}
 
     modes_order = ["WALKING", "BIKE", "CAR", "BUS", "SUBWAY", "TRAIN"]
     mode_data = []
-    mode_labels = []
+    mode_names = []
+    medians = []
     for m in modes_order:
         d = trip_stats[trip_stats["mode"] == m]["med_speed_kmh"]
         if len(d) > 5:
             mode_data.append(d.values)
-            mode_labels.append(f"{m}\n(n={len(d)})")
+            mode_names.append(m)
+            medians.append(np.median(d))
 
     if not mode_data:
-        plt.close(fig)
         return
 
-    bp = ax.boxplot(mode_data, labels=mode_labels, patch_artist=True, showfliers=False)
+    # Sort by median speed
+    sort_idx = np.argsort(medians)
+    mode_data = [mode_data[i] for i in sort_idx]
+    mode_names = [mode_names[i] for i in sort_idx]
+    medians = [medians[i] for i in sort_idx]
 
-    # Expected speed ranges (approximate)
-    expected = {"WALKING": (3, 6), "BIKE": (12, 25), "CAR": (20, 60),
-                "BUS": (10, 30), "SUBWAY": (20, 50), "TRAIN": (30, 80)}
-    colors_map = {"WALKING": "#f58231", "BIKE": "#4363d8", "CAR": "#3cb44b",
-                  "BUS": "#e6194b", "SUBWAY": "#911eb4", "TRAIN": "#42d4f4"}
+    fig, ax = plt.subplots(figsize=(10, 6))
+    fig.suptitle("Speed distribution by predicted mode (sorted by median)",
+                 fontsize=14, fontweight="bold")
 
-    for i, m in enumerate([m for m in modes_order if f"{m}\n" in "\n".join(mode_labels)]):
-        actual_m = mode_labels[i].split("\n")[0]
-        bp["boxes"][i].set_facecolor(colors_map.get(actual_m, "gray"))
-        bp["boxes"][i].set_alpha(0.6)
-        if actual_m in expected:
-            lo, hi = expected[actual_m]
-            ax.axhspan(lo, hi, xmin=(i + 0.1) / len(mode_data),
-                      xmax=(i + 0.9) / len(mode_data),
-                      alpha=0.1, color=colors_map.get(actual_m, "gray"))
+    parts = ax.violinplot(mode_data, positions=range(len(mode_data)),
+                          showmedians=True, showextrema=False)
 
-    ax.set_ylabel("Median speed (km/h)")
+    for i, (body, m) in enumerate(zip(parts["bodies"], mode_names)):
+        body.set_facecolor(colors_map.get(m, "gray"))
+        body.set_alpha(0.6)
+
+    # Mark TU expected speeds
+    for i, m in enumerate(mode_names):
+        if m in tu_expected_speed:
+            ax.plot(i, tu_expected_speed[m], marker="D", color="#1565C0",
+                    markersize=8, zorder=5)
+
+    ax.plot([], [], marker="D", color="#1565C0", linestyle="none",
+            label="TU expected median", markersize=8)
+    parts["cmedians"].set_color("black")
+    ax.plot([], [], color="black", linewidth=1.5, label="GPS median")
+
+    n_labels = [f"{m}\n(n={len(d):,})" for m, d in zip(mode_names, mode_data)]
+    ax.set_xticks(range(len(mode_names)))
+    ax.set_xticklabels(n_labels)
+    ax.set_ylabel("Speed (km/h)")
+    ax.set_ylim(0, 100)
+    ax.legend(fontsize=9)
     ax.grid(True, alpha=0.3, axis="y")
 
     plt.tight_layout()
@@ -504,51 +562,39 @@ def plot_distance_by_mode_boxplot(trip_stats: pd.DataFrame, out_dir: Path):
 
 
 def plot_day_of_week(trip_stats: pd.DataFrame, out_dir: Path):
-    """Plot normalized mode share by day of week."""
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 6))
-    fig.suptitle("Day of week patterns", fontsize=14, fontweight="bold")
+    """Plot trip share by day of week: GPS vs TU reference."""
+    fig, ax = plt.subplots(figsize=(10, 6))
+    fig.suptitle("Trip share by day of week: GPS vs TU Copenhagen 2024",
+                 fontsize=14, fontweight="bold")
 
     days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-    colors = {"WALKING": "#f58231", "BIKE": "#4363d8", "CAR": "#3cb44b", "COLLECTIVE": "#911eb4"}
+    x = np.arange(7)
+    w = 0.35
 
-    # Left: normalized trip count per mode per day
-    for mode in ["WALKING", "BIKE", "CAR", "COLLECTIVE"]:
-        mode_trips = trip_stats[trip_stats["tu_mode"] == mode]
-        if len(mode_trips) < 10:
-            continue
-        counts = mode_trips.groupby("dep_dow").size().reindex(range(7), fill_value=0)
-        pct = counts / counts.sum()
-        ax1.plot(range(7), pct, label=f"{mode} (n={len(mode_trips)})",
-                color=colors.get(mode, "gray"), linewidth=2, marker="o", markersize=5)
+    # TU reference
+    tu_vals = np.array([TU_DOW_SHARE[d] for d in range(7)])
 
-    ax1.set_xticks(range(7))
-    ax1.set_xticklabels(days)
-    ax1.set_ylabel("Share of trips (within mode)")
-    ax1.set_title("Trip share by day (normalized per mode)")
-    ax1.legend(fontsize=9)
-    ax1.grid(True, alpha=0.3)
-    ax1.axvline(4.5, color="gray", linestyle="--", alpha=0.5)
-    ax1.text(5.5, ax1.get_ylim()[1] * 0.95, "Weekend", ha="center", fontsize=9, color="gray")
+    # GPS
+    gps_counts = trip_stats.groupby("dep_dow").size().reindex(range(7), fill_value=0)
+    gps_pct = gps_counts / gps_counts.sum()
 
-    # Right: mode share per day (how does the mix change)
-    for mode in ["WALKING", "BIKE", "CAR", "COLLECTIVE"]:
-        shares = []
-        for d in range(7):
-            day_trips = trip_stats[trip_stats["dep_dow"] == d]
-            if len(day_trips) == 0:
-                shares.append(0)
-            else:
-                shares.append(len(day_trips[day_trips["tu_mode"] == mode]) / len(day_trips))
-        ax2.plot(range(7), shares, label=mode, color=colors.get(mode, "gray"),
-                linewidth=2, marker="o", markersize=5)
+    ax.bar(x - w/2, tu_vals, w, label="TU Copenhagen 2024", color="#2196F3", alpha=0.8)
+    ax.bar(x + w/2, gps_pct.values, w, label=f"GPS (n={len(trip_stats):,})", color="#FF9800", alpha=0.8)
+    ax.set_xticks(x)
+    ax.set_xticklabels(days)
+    ax.set_ylabel("Share of trips")
+    ax.legend(fontsize=10)
+    ax.grid(True, alpha=0.3, axis="y")
+    ax.axvline(4.5, color="gray", linestyle="--", alpha=0.5)
+    ax.text(5.5, ax.get_ylim()[1] * 0.9 if ax.get_ylim()[1] > 0 else 0.18,
+            "Weekend", ha="center", fontsize=9, color="gray")
 
-    ax2.set_xticks(range(7))
-    ax2.set_xticklabels(days)
-    ax2.set_ylabel("Mode share")
-    ax2.set_title("Mode share by day of week")
-    ax2.legend(fontsize=9)
-    ax2.grid(True, alpha=0.3)
-    ax2.axvline(4.5, color="gray", linestyle="--", alpha=0.5)
+    # Add percentages
+    for i in range(7):
+        ax.text(i - w/2, tu_vals[i] + 0.003, f"{tu_vals[i]:.0%}",
+                ha="center", fontsize=8, color="#1565C0")
+        ax.text(i + w/2, gps_pct.values[i] + 0.003, f"{gps_pct.values[i]:.0%}",
+                ha="center", fontsize=8, color="#E65100")
 
     plt.tight_layout()
     out_path = out_dir / "validation_day_of_week.png"
@@ -632,11 +678,12 @@ def plot_speed_vs_distance(trip_stats: pd.DataFrame, out_dir: Path):
     plt.close(fig)
 
 
-def plot_transit_endpoints(trip_stats: pd.DataFrame, out_dir: Path,
+def plot_transit_endpoints(seg_stats: pd.DataFrame, out_dir: Path,
                            gtfs_dir: Path | None = None):
-    """Plot start/end points of SUBWAY/TRAIN trips on a map.
+    """Plot start/end points of SUBWAY/TRAIN/BUS *segments* on a map.
 
-    If gtfs_dir is provided, overlays actual station locations.
+    Uses segment-level data so endpoints reflect where the transit segment
+    actually starts/ends (should be near stations), not the full trip.
     """
     try:
         import folium
@@ -644,9 +691,9 @@ def plot_transit_endpoints(trip_stats: pd.DataFrame, out_dir: Path,
         print("  Skipping transit endpoint map (folium not installed)")
         return
 
-    transit_trips = trip_stats[trip_stats["mode"].isin(["SUBWAY", "TRAIN", "BUS"])]
-    if len(transit_trips) < 5:
-        print("  Skipping transit endpoint map (too few transit trips)")
+    transit_segs = seg_stats[seg_stats["mode"].isin(["SUBWAY", "TRAIN", "BUS"])]
+    if len(transit_segs) < 5:
+        print("  Skipping transit endpoint map (too few transit segments)")
         return
 
     m = folium.Map(
@@ -658,11 +705,11 @@ def plot_transit_endpoints(trip_stats: pd.DataFrame, out_dir: Path,
     mode_colors = {"SUBWAY": "#911eb4", "TRAIN": "#42d4f4", "BUS": "#e6194b"}
 
     for mode in ["SUBWAY", "TRAIN", "BUS"]:
-        mode_trips = transit_trips[transit_trips["mode"] == mode]
-        if len(mode_trips) == 0:
+        mode_segs = transit_segs[transit_segs["mode"] == mode]
+        if len(mode_segs) == 0:
             continue
-        fg = folium.FeatureGroup(name=f"{mode} endpoints (n={len(mode_trips)})")
-        for _, row in mode_trips.iterrows():
+        fg = folium.FeatureGroup(name=f"{mode} segments (n={len(mode_segs)})")
+        for _, row in mode_segs.iterrows():
             folium.CircleMarker(
                 [row["start_lat"], row["start_lon"]], radius=4,
                 color=mode_colors[mode], fill=True, fill_opacity=0.6,
@@ -800,8 +847,8 @@ def main():
     trip_stats = aggregate_to_trips(seg_stats)
     print(f"  {len(trip_stats)} trips")
 
-    # Compute bounding box info
-    compute_distance_cap(trip_stats)
+    # Compute bounding box diagonal (max meaningful distance)
+    dist_cap_km = compute_distance_cap(trip_stats)
 
     # Print summary (trip-level)
     print_summary_table(trip_stats)
@@ -809,20 +856,22 @@ def main():
     # Generate plots
     print("\nGenerating validation plots...")
 
-    # Step 1: overall distance distribution (shows sampling bias)
-    gps_overall = plot_overall_distance_distribution(trip_stats, out_dir)
+    # Step 1: overall distance distribution (shows sampling bias), capped
+    gps_overall = plot_overall_distance_distribution(trip_stats, out_dir,
+                                                     dist_cap_km=dist_cap_km)
 
-    # Step 2: per-mode distance, reweighted for the overall distance bias
-    plot_distance_distribution(trip_stats, out_dir, gps_overall=gps_overall)
+    # Step 2: per-mode distance, reweighted for the overall distance bias, capped
+    plot_distance_distribution(trip_stats, out_dir, gps_overall=gps_overall,
+                               dist_cap_km=dist_cap_km)
     plot_modal_split(trip_stats, out_dir)
     plot_temporal_patterns(trip_stats, out_dir)
     # Speed plots use segment-level data (more meaningful per-mode speeds)
     plot_speed_distributions(seg_stats, out_dir)
-    plot_distance_by_mode_boxplot(trip_stats, out_dir)
     plot_day_of_week(trip_stats, out_dir)
     plot_duration_by_mode(trip_stats, out_dir)
     plot_speed_vs_distance(seg_stats, out_dir)
-    plot_transit_endpoints(trip_stats, out_dir,
+    # Transit endpoints use segment-level data (endpoints near actual stations)
+    plot_transit_endpoints(seg_stats, out_dir,
                            gtfs_dir=Path(args.gtfs_dir) if args.gtfs_dir else None)
 
     # Save both levels for further analysis
