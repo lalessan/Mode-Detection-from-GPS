@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -25,6 +26,10 @@ except ImportError:  # python-dotenv is optional
     pass
 
 from modedetect import ModeDetectConfig
+
+# Show progress immediately in nohup/redirected logs
+sys.stdout.reconfigure(line_buffering=True)
+sys.stderr.reconfigure(line_buffering=True)
 
 HERE = Path(__file__).parent
 

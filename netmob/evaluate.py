@@ -84,15 +84,33 @@ def level3_heldout(model, gps, trips) -> pd.DataFrame:
 
 # ── Level 3 analysis ──────────────────────────────────────────────────
 
+def _macro_f1_from_cm(cm: np.ndarray) -> float:
+    """Macro F1 over labels present in truth or prediction (same as sklearn)."""
+    tp = np.diag(cm)
+    denom = cm.sum(axis=1) + cm.sum(axis=0)          # 2tp + fp + fn
+    present = denom > 0
+    return float(np.mean(2 * tp[present] / denom[present]))
+
+
 def person_bootstrap(res: pd.DataFrame, seed: int = 0) -> dict:
-    """95% intervals for macro F1 and accuracy, resampling people (not trips)."""
+    """95% intervals for macro F1 and accuracy, resampling people (not trips).
+
+    Each person's trips are summarised as a confusion matrix once; a bootstrap
+    sample is then a weighted sum of those matrices, so 500 resamples take seconds.
+    """
+    labels = sorted(set(res["true"]) | set(res["pred"]))
+    idx = {m: i for i, m in enumerate(labels)}
+    people, p_code = np.unique(res["person"].to_numpy(), return_inverse=True)
+    cms = np.zeros((len(people), len(labels), len(labels)))
+    np.add.at(cms, (p_code, res["true"].map(idx).to_numpy(), res["pred"].map(idx).to_numpy()), 1)
+
     rng = np.random.default_rng(seed)
-    groups = [g for _, g in res.groupby("person")]
     f1s, accs = [], []
     for _ in range(N_BOOT):
-        s = pd.concat([groups[i] for i in rng.integers(0, len(groups), len(groups))])
-        f1s.append(f1_score(s["true"], s["pred"], average="macro"))
-        accs.append(accuracy_score(s["true"], s["pred"]))
+        w = np.bincount(rng.integers(0, len(people), len(people)), minlength=len(people))
+        cm = np.tensordot(w, cms, axes=1)
+        f1s.append(_macro_f1_from_cm(cm))
+        accs.append(np.trace(cm) / cm.sum())
     q = lambda x: [round(float(v), 4) for v in np.percentile(x, [2.5, 97.5])]
     return {"macro_f1_ci95": q(f1s), "accuracy_ci95": q(accs)}
 
