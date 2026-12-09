@@ -106,6 +106,7 @@ def main():
 
     lat_col = "latitude" if "latitude" in df.columns else "lat"
     lon_col = "longitude" if "longitude" in df.columns else "lon"
+    ts_col = next((c for c in ["timestamp", "t", "time"] if c in df.columns), None)
 
     if not has_mode:
         print("ERROR: no 'predicted_mode' column found")
@@ -122,15 +123,21 @@ def main():
         print("No SUBWAY predictions — nothing to check.")
         return
 
-    # Group by trip+segment to find segment endpoints
-    if has_segment:
-        group_cols = ["trip_key", "segment"] if "trip_key" in df.columns else ["aid", "segment"]
+    # Determine grouping columns
+    if "trip_key" in df.columns:
+        trip_col = "trip_key"
+    elif "trip_id" in df.columns:
+        trip_col = "trip_id"
     else:
-        group_cols = ["trip_key"] if "trip_key" in df.columns else ["aid"]
+        trip_col = "aid"
 
-    # Sort by timestamp within each group
-    ts_col = "timestamp" if "timestamp" in df.columns else "time"
-    subway_sorted = subway.sort_values(group_cols + [ts_col])
+    group_cols = [trip_col, "segment"] if has_segment else [trip_col]
+
+    if ts_col is None:
+        print("WARNING: no timestamp column found, using row order")
+        subway_sorted = subway
+    else:
+        subway_sorted = subway.sort_values(group_cols + [ts_col])
 
     grouped = subway_sorted.groupby(group_cols, sort=False)
     start_pts = grouped.agg({lat_col: "first", lon_col: "first"}).reset_index()
@@ -210,17 +217,31 @@ def main():
     # Also check TRAIN
     train = df[df["predicted_mode"] == "TRAIN"]
     if len(train) > 0:
-        train_sorted = train.sort_values(group_cols + [ts_col])
-        train_starts = train_sorted.groupby(group_cols, sort=False).agg(
-            {lat_col: "first", lon_col: "first"}).reset_index()
+        if ts_col:
+            train_sorted = train.sort_values(group_cols + [ts_col])
+        else:
+            train_sorted = train
+        train_grouped = train_sorted.groupby(group_cols, sort=False)
+        train_starts = train_grouped.agg({lat_col: "first", lon_col: "first"}).reset_index()
+        train_ends = train_grouped.agg({lat_col: "last", lon_col: "last"}).reset_index()
 
-        # Train stops
         print(f"\n{'='*60}")
         print(f"TRAIN segments: {len(train_starts)}")
 
-        # Quick check: use same metro tree as rough proxy, or load train stops
-        # For now just report count
-        print("(Run with --mode TRAIN for detailed train station analysis)")
+        # Use metro tree as rough check (many metro stops are also S-train)
+        t_start_rad = np.radians(train_starts[[lat_col, lon_col]].astype("float64").values)
+        t_end_rad = np.radians(train_ends[[lat_col, lon_col]].astype("float64").values)
+        td_start, _ = tree.query(t_start_rad, k=1)
+        td_end, _ = tree.query(t_end_rad, k=1)
+        train_starts["dist_to_metro_m"] = td_start.ravel() * EARTH_R
+        train_ends["dist_to_metro_m"] = td_end.ravel() * EARTH_R
+        t_max_ep = np.maximum(train_starts["dist_to_metro_m"].values, train_ends["dist_to_metro_m"].values)
+
+        print(f"TRAIN MAX(start,end) distance to nearest metro/rail station:")
+        print(f"  median: {np.median(t_max_ep):.0f} m")
+        print(f"  > 300m: {(t_max_ep > 300).sum()} / {len(t_max_ep)}")
+        print(f"  > 1km:  {(t_max_ep > 1000).sum()} / {len(t_max_ep)}")
+        print(f"  > 5km:  {(t_max_ep > 5000).sum()} / {len(t_max_ep)}")
 
 
 if __name__ == "__main__":
