@@ -20,6 +20,10 @@ Outputs go to ``outputs/<variant>[_pp]/``. Figures are drawn by
 
 Usage:
     python evaluate.py --variant full_clean [--postprocess] [--skip-level4] [--no-cache]
+
+Sparse sampling (e.g. the COLINE data, about one point per 35 s): --thin-s 35 thins
+the test GPS to one point per 35 s before prediction (the model is unchanged).
+Outputs go to ``outputs/<variant>[_pp]_thin35/``.
 """
 
 from __future__ import annotations
@@ -61,9 +65,9 @@ PREDICT_VERSION = "clean-gps-2"
 class FeatureCache:
     """Feature tables for one trained model; keyed by the model file and package version."""
 
-    def __init__(self, variant: str, model_file: Path, enabled: bool = True):
+    def __init__(self, variant: str, model_file: Path, enabled: bool = True, extra: str = ""):
         h = hashlib.sha1(Path(model_file).read_bytes())
-        h.update(PREDICT_VERSION.encode())
+        h.update((PREDICT_VERSION + extra).encode())
         tag = h.hexdigest()[:12]
         self.dir = C.MODELS_DIR / "eval_cache" / f"{variant}_heldout_{tag}"
         self.enabled = enabled
@@ -388,16 +392,23 @@ def main() -> None:
                     help="apply the consistency rules after segment classification (off by default)")
     ap.add_argument("--skip-level4", action="store_true")
     ap.add_argument("--no-cache", action="store_true", help="recompute features instead of using the cache")
+    ap.add_argument("--thin-s", type=float, default=None,
+                    help="thin the test GPS to one point per this many seconds (default: the model's 5 s)")
     args = ap.parse_args()
     logging.basicConfig(level=logging.WARNING, format="%(name)s — %(message)s")
 
     out = C.output_dir(args.variant, args.postprocess)
+    thin = f"_thin{args.thin_s:g}" if args.thin_s else ""
+    out = out.with_name(out.name + thin)
     out.mkdir(parents=True, exist_ok=True)
 
     model_file = C.model_path(args.variant)
     model = ModeDetector.load(model_file)
     C.apply_eval_settings(model, args.variant, postprocess=args.postprocess)
-    cache = FeatureCache(args.variant, model_file, enabled=not args.no_cache)
+    if args.thin_s:
+        model.config.clean_min_interval_s = args.thin_s
+        print(f"  test GPS thinned to one point per {args.thin_s:g} s")
+    cache = FeatureCache(args.variant, model_file, enabled=not args.no_cache, extra=thin)
 
     gps, trips = C.load_data("test")
     n_dup = int(trips[C.TRIP_KEY].duplicated().sum())
@@ -411,7 +422,7 @@ def main() -> None:
           f"{gps[C.TRIP_KEY].nunique():,} trips with GPS")
 
     metrics = {"variant": args.variant, "description": C.VARIANTS[args.variant],
-               "postprocess": args.postprocess}
+               "postprocess": args.postprocess, "thin_s": args.thin_s}
 
     # Preprocess the in-scope test GPS once; Level 3 and Level 4 both use it.
     scope = set(gt_df.loc[~gt_df["OOS"], "TRIP_KEY"])
