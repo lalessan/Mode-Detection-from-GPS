@@ -44,11 +44,29 @@ python train.py --variant motion && python evaluate.py --variant motion
 python summarize.py
 ```
 
+### Cleaned-GPS variants (`*_clean`)
+
+`validate_pipeline.py` trains on reported speed and filters training trips with
+the labels (per-mode p99 speed, non-walking stationary trips), while the
+Copenhagen and Google Timeline scripts clean the GPS without labels and compute
+speed from coordinates. The `*_clean` variants make training and prediction see
+the same data: `modedetect.cleaning.clean_gps()` (zigzag and spike fixes,
+thinning to one point per 5 s, stationary and unreliable-trip filters) runs in
+both `fit()` and `predict()`, speed is computed from coordinates, and the
+label-based filters are off. Everything else is as in `validate_pipeline.py`.
+
+```bash
+python cleaning_report.py                                   # minutes: what the cleaning removes, per mode
+python train.py --variant full_clean && python evaluate.py --variant full_clean
+python train.py --variant full_clean --split all && python evaluate.py --variant full_clean --split all
+```
+
 | variant | inputs |
 |---|---|
 | `full` | GPS + GTFS stops + OSM routes (the model applied in Copenhagen) |
 | `gtfs` | GPS + GTFS stops |
 | `motion` | GPS only |
+| `<variant>_clean` | same inputs; GPS cleaned by `clean_gps()`, speed from coordinates, no label-based trip filters |
 
 The GTFS directory must contain both the IDFM feed and the SNCF Transilien/RER feed (`experiments.md`, Run 2026-12-03a).
 

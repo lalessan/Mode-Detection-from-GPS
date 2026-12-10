@@ -68,11 +68,18 @@ def level3_from_oof(variant: str) -> pd.DataFrame:
 
 # ── Feature extraction, once per model ────────────────────────────────
 
+# Bump when modedetect's predict-side preprocessing changes, so cached features
+# are rebuilt. "clean-gps": motion features recomputed after the speed ceiling filter.
+PREDICT_VERSION = "clean-gps"
+
+
 class FeatureCache:
-    """Feature tables for one trained model; keyed by the model file's hash."""
+    """Feature tables for one trained model; keyed by the model file and package version."""
 
     def __init__(self, variant: str, split: str, model_file: Path, enabled: bool = True):
-        tag = hashlib.sha1(Path(model_file).read_bytes()).hexdigest()[:12]
+        h = hashlib.sha1(Path(model_file).read_bytes())
+        h.update(PREDICT_VERSION.encode())
+        tag = h.hexdigest()[:12]
         self.dir = C.MODELS_DIR / "eval_cache" / f"{variant}_{split}_{tag}"
         self.enabled = enabled
 

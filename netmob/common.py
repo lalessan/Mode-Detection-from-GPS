@@ -80,6 +80,21 @@ VARIANTS = {
     "gtfs": "GPS + GTFS stops",
     "motion": "GPS only",
 }
+# "<variant>_clean": same context data, but trained and applied on GPS cleaned by
+# modedetect's label-free clean_gps() (the Copenhagen / Google Timeline steps),
+# with speed computed from coordinates everywhere and without fit()'s
+# label-based trip filters, so training and prediction see the same data.
+CLEAN_SUFFIX = "_clean"
+VARIANTS.update({v + CLEAN_SUFFIX: d + ", cleaned GPS, coordinate speed"
+                 for v, d in list(VARIANTS.items())})
+
+
+def base_variant(variant: str) -> str:
+    return variant.removesuffix(CLEAN_SUFFIX)
+
+
+def is_clean(variant: str) -> bool:
+    return variant.endswith(CLEAN_SUFFIX)
 
 MODES = ["WALKING", "BIKE", "CAR", "BUS", "SUBWAY", "TRAIN", "TRAMWAY"]
 MODE_LABELS = {"WALKING": "Walking", "BIKE": "Bike", "CAR": "Car", "BUS": "Bus",
@@ -93,14 +108,15 @@ def make_config(variant: str, hierarchical: bool = False) -> ModeDetectConfig:
     """
     if variant not in VARIANTS:
         raise ValueError(f"Unknown variant {variant!r}; choose from {list(VARIANTS)}")
-    use_gtfs = variant in ("full", "gtfs")
-    use_osm = variant == "full"
+    base = base_variant(variant)
+    use_gtfs = base in ("full", "gtfs")
+    use_osm = base == "full"
     if use_gtfs and GTFS_DIR is None:
         raise SystemExit(f"Variant {variant!r} needs NETMOB_GTFS_DIR to be set.")
     if use_osm and OSM_ROUTES_DIR is None:
         raise SystemExit(f"Variant {variant!r} needs NETMOB_OSM_ROUTES_DIR to be set.")
 
-    return ModeDetectConfig(
+    settings = dict(
         col_latitude="LATITUDE",
         col_longitude="LONGITUDE",
         col_timestamp="timestamp",
@@ -121,6 +137,17 @@ def make_config(variant: str, hierarchical: bool = False) -> ModeDetectConfig:
         random_state=0,
         hierarchical=hierarchical,
     )
+    if is_clean(variant):
+        settings.update(CLEAN_SETTINGS)
+    return ModeDetectConfig(**settings)
+
+
+# Only these settings differ for the *_clean variants
+CLEAN_SETTINGS = dict(
+    col_speed_kmh=None,         # speed from coordinates, as for Copenhagen / Google Timeline
+    clean_gps=True,             # modedetect.cleaning.clean_gps in fit() and predict()
+    fit_label_filters=False,    # no per-mode p99 speed / non-walking stationary trip filters
+)
 
 
 def apply_eval_settings(model, variant: str, postprocess: bool = False) -> None:

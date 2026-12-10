@@ -17,6 +17,7 @@ package would otherwise recompute them from already-filtered GPS).
 
 Usage:
     python train.py --variant full [--split heldout|all] [--hierarchical] [--fresh]
+    python train.py --variant full_clean     # cleaned GPS + coordinate speed (see common.py)
 """
 
 from __future__ import annotations
@@ -47,10 +48,10 @@ THRESHOLDS_FILE = "speed_thresholds.json"
 
 def link_shared_cache(variant: str, split: str, ckpt: Path) -> None:
     """Symlink the full variant's context-independent checkpoints into this cache."""
-    if variant == "full":
+    if C.base_variant(variant) == "full":
         return
-    src = C.fit_cache_dir("full", split)
-    names = SHARED_FROM_FULL[variant] + [THRESHOLDS_FILE]
+    src = C.fit_cache_dir(full_of(variant), split)
+    names = SHARED_FROM_FULL[C.base_variant(variant)] + [THRESHOLDS_FILE]
     linked = []
     for name in names:
         if (src / name).exists() and not (ckpt / name).exists():
@@ -60,13 +61,18 @@ def link_shared_cache(variant: str, split: str, ckpt: Path) -> None:
         print(f"  reusing from {src.name}: {', '.join(linked)}")
 
 
+def full_of(variant: str) -> str:
+    """The full variant whose cache this variant shares (full or full_clean)."""
+    return "full" + (C.CLEAN_SUFFIX if C.is_clean(variant) else "")
+
+
 def known_thresholds(variant: str, split: str, ckpt: Path) -> dict | None:
     """Speed thresholds from the fit that originally built 01_gps_motion."""
-    for path in (ckpt / THRESHOLDS_FILE, C.fit_cache_dir("full", split) / THRESHOLDS_FILE):
+    for path in (ckpt / THRESHOLDS_FILE, C.fit_cache_dir(full_of(variant), split) / THRESHOLDS_FILE):
         if path.exists():
             return json.loads(path.read_text())
     # Caches built before this file existed: the full model's own bundle has them
-    zip_path = C.model_path("full", split)
+    zip_path = C.model_path(full_of(variant), split)
     if zip_path.exists():
         return dict(ModeDetector.load(zip_path)._speed_thresholds or {}) or None
     return None
