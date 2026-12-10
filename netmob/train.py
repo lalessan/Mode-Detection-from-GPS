@@ -52,7 +52,11 @@ SHARED_FOR_DWELL = ["01_gps_motion.parquet", "02_stats.parquet", "02_pct_map.par
 
 def link_shared_cache(variant: str, ckpt: Path) -> None:
     """Symlink full_clean's checkpoints that this variant shares into its cache."""
-    if C.has_dwell(variant):
+    if C.drops_tram_endpoints(variant):
+        # same features as full_clean, three columns left out: reuse all of them
+        names = sorted(p.name for p in C.fit_cache_dir(FULL).iterdir()
+                       if not p.name.startswith("05_") and p.name != THRESHOLDS_FILE)
+    elif C.has_dwell(variant):
         names = SHARED_FOR_DWELL
     elif variant == FULL:
         return

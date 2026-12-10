@@ -35,7 +35,8 @@ predictions = model.predict(gps_df, segment=True)
 | Script | Purpose |
 |--------|---------|
 | `predict_copenhagen.py` | Large-scale prediction on Copenhagen GPS tracking data |
-| `predict_google_timeline.py` | Prediction on Google Timeline exports |
+| `google_timeline/` | Validation of the NetMob25 models against Google Timeline activity labels (Copenhagen) |
+| `predict_google_timeline.py` | Older Google Timeline pipeline (superseded by `google_timeline/`) |
 | `validate_tu_copenhagen.py` | Validation against TU Copenhagen Area 2024 travel survey |
 | `download_transitland_gtfs.py` | Download GTFS feeds from Transitland API |
 

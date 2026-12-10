@@ -6,6 +6,7 @@ These scripts train the [`modedetect`](https://github.com/lalessan/modedetect) m
 
 - **People, not trips, are split.** 80% of people are used for training and 20% are held out for testing. People repeat the same journeys, so a split by trip would overestimate performance.
 - **Cleaning.** Training and test GPS are prepared identically: `modedetect.cleaning.clean_gps()` (spike fix, thinning to one point per 5 s, stationary and unreliable-trip filters) runs in both `fit()` and `predict()`, and speed is computed from coordinates. The 2 km jump filter is off, because it removed about 45% of NetMob metro and train trips; trips are not split at gaps in prediction; and no speed ceiling is applied. The settings are in `common.CLEAN_SETTINGS`.
+- **Endpoint distances.** The distances from a trip's start and end to the nearest metro, train and tram station are capped at 2 km (modedetect 0.3.0). Beyond that, they mostly encode where in Île-de-France a trip is, which does not transfer to other cities. `report_figure_data.py` plots the uncapped cached values.
 - **Label handling and segmentation.** The mode mapping, excluded modes and Level 4 PELT settings are those of the original `validate_pipeline.py`.
 
 ## Running
@@ -25,6 +26,7 @@ python train.py --variant full_clean && python evaluate.py --variant full_clean
 python train.py --variant gtfs_clean       && python evaluate.py --variant gtfs_clean
 python train.py --variant motion_clean     && python evaluate.py --variant motion_clean
 python train.py --variant full_clean_dwell && python evaluate.py --variant full_clean_dwell
+python train.py --variant full_clean_notram && python evaluate.py --variant full_clean_notram
 python evaluate.py --variant full_clean --postprocess          # post-processing rules on
 python postprocess_ablation.py --variant full_clean            # which rule does what, ~1 min
 
@@ -39,6 +41,7 @@ python report_figure_data.py     # aggregates for the report figures (outputs/re
 | `gtfs_clean` | GPS + GTFS stops |
 | `motion_clean` | GPS only |
 | `full_clean_dwell` | `full_clean` + bus-stop dwell features (no significant gain) |
+| `full_clean_notram` | `full_clean` without the tram endpoint distances (`TRAM_DIST_*`), which encode where in Paris a trip is and do not transfer to Copenhagen |
 
 The GTFS directory must contain both the IDFM feed and the SNCF Transilien/RER feed; without the RER feed, metro and train are confused.
 
@@ -49,7 +52,7 @@ The expensive part is looking up every GPS point against the GTFS stops and the 
 | Cache | Filled by | Reused by |
 |---|---|---|
 | `models/fit_cache_<variant>_heldout/` | the first `train.py` of that variant | later `train.py` runs (only the classifier is retrained) |
-| `models/fit_cache_full_clean_heldout/` | `train.py --variant full_clean` | `gtfs_clean` (movement + stop features), `motion_clean` (movement features) and `full_clean_dwell` (everything but the stop features). Train `full_clean` first. |
+| `models/fit_cache_full_clean_heldout/` | `train.py --variant full_clean` | `gtfs_clean` (movement + stop features), `motion_clean` (movement features), `full_clean_dwell` (everything but the stop features) and `full_clean_notram` (everything; only the classifier is trained). Train `full_clean` first. |
 | `models/eval_cache/<variant>_heldout_<model hash>/` | the first `evaluate.py` of a model | Level 3 and Level 4 share one GPS preprocessing; reruns (`--postprocess`, `postprocess_ablation.py`) skip feature extraction |
 
 Retraining a model changes its hash, so evaluation never uses features from an older model. `train.py --fresh` and `evaluate.py --no-cache` recompute everything.

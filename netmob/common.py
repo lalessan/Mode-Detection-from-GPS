@@ -84,17 +84,28 @@ VARIANTS = {
     "motion_clean": "GPS only",
     # adds the DWELL_* features (stop events at bus stops vs elsewhere, per km)
     "full_clean_dwell": "GPS + GTFS stops + OSM routes + bus-stop dwell features",
+    # without the tram endpoint distances, which encode where in Paris a trip is
+    # (see google_timeline/ and experiments.md GT-Run 14-15)
+    "full_clean_notram": "GPS + GTFS stops + OSM routes, without tram endpoint distances",
 }
+# the model reported in Section 3 and applied to Copenhagen (google_timeline/)
+MAIN_VARIANT = "full_clean_notram"
 DWELL_SUFFIX = "_dwell"
+NOTRAM_SUFFIX = "_notram"
+TRAM_ENDPOINT_FEATURES = ["TRAM_DIST_START_M", "TRAM_DIST_END_M", "TRAM_DIST_EP_MAX_M"]
 
 
 def base_variant(variant: str) -> str:
     """Context data of a variant: full, gtfs or motion."""
-    return variant.removesuffix(DWELL_SUFFIX).removesuffix("_clean")
+    return variant.removesuffix(NOTRAM_SUFFIX).removesuffix(DWELL_SUFFIX).removesuffix("_clean")
 
 
 def has_dwell(variant: str) -> bool:
     return variant.endswith(DWELL_SUFFIX)
+
+
+def drops_tram_endpoints(variant: str) -> bool:
+    return variant.endswith(NOTRAM_SUFFIX)
 
 
 MODES = ["WALKING", "BIKE", "CAR", "BUS", "SUBWAY", "TRAIN", "TRAMWAY"]
@@ -133,6 +144,7 @@ def make_config(variant: str) -> ModeDetectConfig:
         n_jobs=N_JOBS,
         random_state=0,
         dwell_features=has_dwell(variant),
+        exclude_features=TRAM_ENDPOINT_FEATURES if drops_tram_endpoints(variant) else [],
         **CLEAN_SETTINGS,
     )
     return ModeDetectConfig(**settings)
@@ -154,6 +166,15 @@ CLEAN_SETTINGS = dict(
 )
 
 
+# Level 4 segmentation (validate_pipeline.py's PELT settings); min_size keeps its default (30)
+PELT_SETTINGS = dict(
+    pelt_model="l2",
+    pelt_jump=20,
+    pelt_penalty=100,
+    pelt_fallback_penalties=[50, 20, 10],
+)
+
+
 def apply_eval_settings(model, variant: str, postprocess: bool = False) -> None:
     """Prediction settings: PELT segmentation (as in validate_pipeline.py's Level 4),
     GPS preparation, and the local GTFS/OSM paths, which are stripped when saving."""
@@ -161,10 +182,8 @@ def apply_eval_settings(model, variant: str, postprocess: bool = False) -> None:
     model.config.gtfs_dir = cfg.gtfs_dir
     model.config.osm_routes_dir = cfg.osm_routes_dir
     model.config.n_jobs = N_JOBS
-    model.config.pelt_model = "l2"
-    model.config.pelt_jump = 20
-    model.config.pelt_penalty = 100
-    model.config.pelt_fallback_penalties = [50, 20, 10]
+    for name, value in PELT_SETTINGS.items():
+        setattr(model.config, name, value)
     if postprocess:
         model.config.postprocess_enabled = True
     # Models trained before a setting existed load its old default: set it explicitly

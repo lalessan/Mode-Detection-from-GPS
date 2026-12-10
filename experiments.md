@@ -650,6 +650,86 @@ Affected 2903 segment×mode combinations (many segments constrained for multiple
 
 ---
 
+## GT-Run 13: report pipeline (`google_timeline/`, modedetect 0.2.1, held-out `full_clean` model) — 2026-12-10
+
+**Changes** (vs GT-Run 12): new scripts in `google_timeline/`. The trip definition (infostop) is unchanged. Cleaning now comes from `modedetect.cleaning.clean_gps`, with the same steps as the old hand-written code but without the jump-back check, which the 2 km jump check covers. The model is the report's `full_clean`, trained on 80% of NetMob people. Prediction uses the report's PELT settings (penalty 100, fallbacks 50/20/10) plus `pelt_min_size=10` and `clean_max_jump_m=2000`. No post-processing by default.
+
+4,271 infostop trips → 1,260 after cleaning (2,471 stationary; 540 unreliable: 362 too few points, 177 jumps > 2 km, 84 sparse, 34 too fast). 1,520 segments; 18% of trips have more than one segment (44% in GT-Run 12, which used PELT penalty 20).
+
+| run | trips: all | trips: verifiable | points: verifiable | legacy trips: all / verifiable | ON_FOOT | ON_BICYCLE | IN_VEHICLE |
+|---|---|---|---|---|---|---|---|
+| GT-Run 12 (old pipeline) | — | — | — | 61.6% / 67.3% | 68.6% | 34.5% | 61.5% |
+| full_clean | 56.3% [53.4, 59.2] | 62.0% | 63.3% | 59.2% / 64.7% | 54.8% | **73.0%** | 31.7% |
+| full_clean + postprocess | 58.6% | 60.3% | 61.1% | 61.2% / 62.8% | 57.2% | 73.4% | 36.5% |
+| gtfs_clean | 58.4% | 65.3% | 68.3% | 61.3% / 68.1% | 60.0% | 64.1% | 31.7% |
+| motion_clean | 57.7% | 73.5% (79% coverage) | 78.7% | 61.2% / 77.0% | 63.7% | 54.0% | 14.4% |
+| full_clean, pelt_min_size 30 | 54.6% | 60.8% | 60.7% | 55.2% / 61.5% | 51.1% | 77.6% | 31.7% |
+
+Per-type columns are trip-level agreement over all trips. In the trip columns, the trip's mode is the one with the most time (`trips`), or the old definitions (`legacy`). The 95% intervals come from resampling days and are about ±3 pp. GT-Run 12 used another model, other cleaning code and 1,248 trips, so the comparison is only approximate.
+
+**Key observations:**
+- **Overall agreement did not change** (legacy 59–61% vs 61.6%), **but the errors did.** The old CAR over-prediction is gone (ON_FOOT→CAR: 155 → 33 trips). Bicycle agreement doubled (34.5% → 73%).
+- **New main error: ON_FOOT → BIKE** (275 of 898 trips). These trips have a median speed of 5.5 km/h (IQR 4.4–7.4), against 4.5 km/h for ON_FOOT→WALKING and 9.7 km/h for ON_BICYCLE→BIKE. They are walks, so this is a model error. The motion-only model makes it far less often (82 trips), so the stop and route features push brisk Copenhagen walks towards BIKE.
+- **IN_VEHICLE → BIKE** (46 of 104 trips): median speed 12 km/h, 3.5 km. These look like cycling, so Google's label is more likely wrong.
+- **The context data does not pay off here**, unlike on NetMob: all variants are within ±2 pp on all trips. GPS-only has the best verifiable agreement but predicts metro for 172 walking trips (verifiable coverage 79%).
+- Data covers 2018–2019, but the GTFS feed is from 2025 (M3/M4 stations).
+
+---
+
+## GT-Run 14: PELT penalty and period-correct GTFS — 2026-12-10
+
+Same as GT-Run 13 (`full_clean`, no post-processing, `pelt_min_size=10`), varying the PELT penalty and the GTFS feed.
+
+**Historical GTFS**: Transitland's archive of the Rejseplanen feed starts in October 2022 (115 versions, the oldest serving from 2022-09-26), so `modedetect.data.download_gtfs` finds nothing for 2018-2020. `google_timeline/make_gtfs_2019.py` approximates it from the 2023-Q1 feed. Trips before 2019-09-29 use a version without M3 or M4 (17 stations removed); later trips use one without M4 (Nordhavn and Orientkaj removed). Kongens Nytorv and Frederiksberg stay because M1/M2 serve them. `evaluate.py` picks the version by each trip's start month, from the `manifest.json`.
+
+| GTFS | PELT penalty | segments | trips: all | trips: verifiable | legacy: all / verifiable | both confident | ON_FOOT→BIKE | ON_FOOT→SUBWAY |
+|---|---|---|---|---|---|---|---|---|
+| 2025 (`gtfs.zip`, as GT-Run 12) | 100 (report) | 1,520 | 56.3% | 62.0% | 59.2% / 64.7% | 67.2% | 275 | 79 |
+| 2023-Q1 as is | 100 | 1,520 | 51.3% | 56.0% | 54.3% / 58.7% | 59.7% | 352 | 66 |
+| 2019 approximation | 100 | 1,520 | 52.2% | 55.7% | 55.5% / 58.7% | 62.2% | 347 | 47 |
+| 2025 | 20 (fallbacks 15/10/5, as GT-Run 12) | 1,921 | **59.2%** | **64.1%** | **64.0% / 68.5%** | **70.1%** | 257 | 66 |
+| 2019 approximation | 20 | 1,921 | 54.7% | 58.1% | 60.7% / 63.8% | 63.4% | 326 | 44 |
+| *GT-Run 12 (old pipeline, 2025 GTFS)* | *20* | *1,908* | — | — | *61.6% / 67.3%* | *69.0%* | — | *70* |
+
+**Key observations:**
+- **Penalty 20 gives the best agreement so far.** With the same GTFS as GT-Run 12, it is above GT-Run 12 on every trip measure (legacy 64.0% / 68.5% vs 61.6% / 67.3%). The gap is within the ±3 pp day-bootstrap intervals. 45% of trips get split (18% at penalty 100).
+- **The period-correct feed lowers agreement by 3–5 pp.** Removing the stations that did not exist yet works as intended: ON_FOOT→SUBWAY falls from 66 to 47, a gain of +1 pp against the unmodified 2023-Q1 feed. But the 2023 → 2025 feed difference costs 5 pp, almost all of it as ON_FOOT→BIKE (275 → 352).
+- Within the area, the 2025 feed adds 29 tram stops (Ring 3 light rail, opened October 2025), 5 metro stops (M4 Sydhavn), and about 140 fewer bus stops. Which of these flips walks to bikes is not yet known. Either way, **the model's walk/bike decision depends on the GTFS version**, so the stop features carry Paris-specific patterns that transfer poorly.
+- Choosing the feed by agreement would be tuning on the reference. The period-correct feed is the principled choice.
+- **Cause found: the tram endpoint features.** Experiment: the 2019 stand-in plus the 2025 feed's tram lines (`data_copenhagen/gtfs_2019_approx_tram`), penalty 100. Trips: 57.2% all, 61.4% verifiable (52.2% / 55.7% without the trams, 56.3% / 62.0% with the 2025 feed). ON_FOOT→BIKE drops from 347 to 280. The 2023 feed has no tram in Copenhagen, so `TRAM_DIST_START_M` / `_END_M` / `_EP_MAX_M` measure the distance to the Odense/Aarhus light rail: a median of about 131 km, against 7.8 km to Ring 3 in the 2025 feed. In NetMob these distances mostly say where in Île-de-France a trip is (inner ring vs outer suburbs), a proxy that does not transfer to another city. The fix belongs in modedetect: cap the endpoint distance features (tram/metro/train) at a "not near" value of a few km, retrain, and re-evaluate NetMob and Google.
+
+---
+
+## GT-Run 15: endpoint cap (modedetect 0.3.0) and tram-free model (0.3.1) — 2026-12-10
+
+All NetMob models were retrained with 0.3.0, which caps the metro/train/tram endpoint distances at 2 km. `full_clean_notram` (0.3.1, `exclude_features`) also leaves out `TRAM_DIST_START_M`, `_END_M` and `_EP_MAX_M`. The Google runs use the OSM networks clipped to Copenhagen (`google_timeline/clip_osm.py`; results identical). Old models and results are backed up in `netmob/models_modedetect021/` and `netmob/outputs_modedetect021/`.
+
+**NetMob (held-out people):**
+
+| model | L3 accuracy | L3 macro F1 | L4 exact excl. walk | TRAMWAY F1 |
+|---|---|---|---|---|
+| full_clean, 0.2.1 | 0.866 | 0.785 | 0.712 | 0.725 |
+| full_clean, 0.3.0 (capped) | 0.868 | 0.787 | 0.708 | 0.730 |
+| full_clean_notram | **0.871** | **0.791** | **0.721** | 0.722 |
+
+**Google (trip agreement all / verifiable; ON_FOOT→BIKE):**
+
+| model | GTFS | penalty 100 | penalty 20 |
+|---|---|---|---|
+| full_clean 0.2.1 | 2025 | 56.3% / 62.0%; 275 | 59.2% / 64.1%; 257 |
+| full_clean 0.2.1 | 2019 stand-in | 52.2% / 55.7%; 347 | 54.7% / 58.1%; 326 |
+| full_clean 0.3.0 (capped) | 2025 | 50.9% / 56.5%; 340 | 52.5% / 57.6%; 325 |
+| full_clean 0.3.0 (capped) | 2019 stand-in | 50.6% / 54.2%; 370 | 52.2% / 55.3%; 354 |
+| full_clean_notram | 2019 stand-in | **52.5% / 57.2%; 307** | **54.6% / 59.5%; 271** |
+
+**Key observations:**
+- **The cap removes the dependence on the feed version** (2025 vs 2019 within 2 pp), but at the low level. With a 2 km cap, every central Copenhagen trip is "≥ 2 km from a tram", which the model still reads as a Paris location signal.
+- **Dropping the tram endpoint features costs nothing on NetMob** (tram F1 0.722 vs 0.730; macro F1 +0.004, L4 +0.013). On Google it gains 2–4 pp over the capped model and 1.5 pp (verifiable) over the 0.2.1 model with the same feed.
+- **ON_FOOT→BIKE remains about 30% of on-foot trips** (271–307). The tram features were one cause, not the main one; some walks now go to CAR instead (66–75 vs 39–51). The rest comes from the other context features, not the motion features: in GT-Run 13 (0.2.1, 2025 feed), ON_FOOT→BIKE was 82 for `motion_clean`, 212 for `gtfs_clean` and 275 for `full_clean`. `motion_clean` has the best trip agreement over all trips with any period-correct setting (57.7%, no GTFS), but it predicts metro for 172 walking trips.
+- The 56–59% of the 0.2.1 model with the 2025 feed came from the tram distance falling in a lucky range. It is not a valid result.
+
+---
+
 ## Key findings
 
 1. **GPS quality filter is essential**: Google Timeline has cell tower bouncing (jumps of 6–13km), sparse sampling (~60s), and teleportation artefacts. Removed 287/1500 trips (19%).

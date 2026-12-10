@@ -1,6 +1,8 @@
-# modedetect 0.2.1 (main). It cleans GPS by default; common.py pins the old
-# settings for the plain variants. 0.2.1 removed the CAR -> BUS post-processing rule.
-modedetect @ git+https://github.com/lalessan/modedetect.git@30048fe
+# modedetect 0.3.1 (main). It cleans GPS by default (0.2.0), has no CAR -> BUS
+# post-processing rule (0.2.1), caps the metro/train/tram endpoint distances at
+# 2 km and can pick GTFS feeds by date in predict (0.3.0), and can leave
+# features out of training (0.3.1, for full_clean_notram).
+modedetect @ git+https://github.com/lalessan/modedetect.git@4fe5beb
 python-dotenv
 matplotlib
 tabulate

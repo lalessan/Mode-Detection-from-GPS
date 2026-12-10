@@ -98,7 +98,7 @@ def main() -> None:
     del gps, g, per
 
     # ── 4. features of the training trips ─────────────────────────────
-    ck = C.fit_cache_dir("full_clean")
+    ck = C.fit_cache_dir(C.MAIN_VARIANT)
     f = pd.read_parquet(ck / "02_stats.parquet",
                         columns=["trip_key", "Main_Mode", "STRAIGHTNESS", "VELOCITY_ENTROPY", "MED_PT_DIST_WGS84", "GAP_MEAN"])
     for name, cols_ in [("02_pct_map.parquet", ["SPEED_P90"]),
@@ -113,7 +113,7 @@ def main() -> None:
     print("features:", f["mode"].value_counts().to_dict())
 
     # ── 5. confidence thresholds (held-out single-mode trips) ─────────
-    p = pd.read_parquet(C.OUTPUT_DIR / "full_clean" / "level3_predictions.parquet")
+    p = pd.read_parquet(C.OUTPUT_DIR / C.MAIN_VARIANT / "level3_predictions.parquet")
     rows, split_rows = [], []
     all_true = p["true"].value_counts(normalize=True)
     for thr in THRESHOLDS:
