@@ -245,7 +245,8 @@ def fig_car_roads(d: Path) -> None:
         ax.text(row.share_using + 0.006, i, f"{row.share_using:.1%}  ({row.n_using:,} of {row.n:,})",
                 va="center", fontsize=8.5, color=TEXT)
     ax.axvline(allr["share_using"], color=TEXT_2, ls="--", lw=0.9)
-    ax.text(allr["share_using"], -0.75, f"all trips {allr['share_using']:.1%}", fontsize=8, color=TEXT_2, ha="left")
+    ax.text(allr["share_using"] + 0.005, 0.02, f"all trips {allr['share_using']:.1%}", fontsize=8, color=TEXT_2,
+            ha="left", va="bottom", transform=ax.get_xaxis_transform())
     ax.set_yticks(y, [C.MODE_LABELS.get(m, m) for m in r["mode"]])
     ax.invert_yaxis()
     ax.set_xlim(0, max(r["share_using"].max(), allr["share_using"]) * 1.6)
