@@ -151,6 +151,11 @@ CLEAN_SETTINGS = dict(
     # NetMob metro/train trips, whose jumps are signal gaps at plausible speed
     # (cleaning_report.py). Impossible jumps are still caught by the 500 km/h check.
     clean_max_jump_m=None,
+    # predict() normally also splits trips at gaps > 300 s and drops points above
+    # the learned max speed; fit() does neither, so skip both to keep training
+    # and prediction identical. Only affects prediction (no retraining needed).
+    predict_split_gaps=False,
+    predict_speed_ceiling=False,
 )
 
 
@@ -169,6 +174,9 @@ def apply_eval_settings(model, variant: str, postprocess: bool = False) -> None:
     model.config.pelt_fallback_penalties = [50, 20, 10]
     if postprocess:
         model.config.postprocess_enabled = True
+    if is_clean(variant):  # models trained before a setting existed load its default
+        for name, value in CLEAN_SETTINGS.items():
+            setattr(model.config, name, value)
 
 
 def model_path(variant: str, split: str) -> Path:

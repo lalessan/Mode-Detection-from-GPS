@@ -70,7 +70,9 @@ def level3_from_oof(variant: str) -> pd.DataFrame:
 
 # Bump when modedetect's predict-side preprocessing changes, so cached features
 # are rebuilt. "clean-gps": motion features recomputed after the speed ceiling filter.
-PREDICT_VERSION = "clean-gps"
+# "clean-gps-2": short trips dropped after that filter; *_clean variants skip
+# predict()'s gap split and speed ceiling.
+PREDICT_VERSION = "clean-gps-2"
 
 
 class FeatureCache:
