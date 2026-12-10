@@ -81,6 +81,16 @@ TU_HOURLY_SHARE = np.array([
 ])
 TU_HOURLY_SHARE = TU_HOURLY_SHARE / TU_HOURLY_SHARE.sum()  # normalize
 
+# Table 2: Average trip duration = 23 min (all modes, excl. commercial)
+TU_AVG_TRIP_DURATION_MIN = 23.0
+
+# Derived per-mode median durations (minutes) from TU Table 3 avg mileage,
+# TU modal split (≈2.9 trips/person/day) and typical Copenhagen speeds.
+TU_DURATION_BY_MODE = {
+    "WALKING": 18, "BIKE": 15, "CAR": 22,
+    "BUS": 30, "SUBWAY": 25, "TRAIN": 40,
+}
+
 
 # ── Mode mapping ─────────────────────────────────────────────────────
 
@@ -640,6 +650,202 @@ def plot_duration_by_mode(trip_stats: pd.DataFrame, out_dir: Path):
     plt.close(fig)
 
 
+def plot_hourly_by_dow(trip_stats: pd.DataFrame, out_dir: Path):
+    """Heatmap of hourly departure share by day of week."""
+    days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    ct = pd.crosstab(trip_stats["dep_dow"], trip_stats["dep_hour"])
+    matrix = np.zeros((7, 24))
+    for d in ct.index:
+        for h in ct.columns:
+            matrix[int(d), int(h)] = ct.loc[d, h]
+
+    row_sums = matrix.sum(axis=1, keepdims=True)
+    row_sums[row_sums == 0] = 1
+    matrix_pct = matrix / row_sums
+
+    fig, ax = plt.subplots(figsize=(14, 5))
+    fig.suptitle("Hourly departure share by day of week",
+                 fontsize=14, fontweight="bold")
+
+    im = ax.imshow(matrix_pct, aspect="auto", cmap="YlOrRd",
+                   interpolation="nearest")
+    cbar = fig.colorbar(im, ax=ax, shrink=0.8, pad=0.02)
+    cbar.set_label("Share of day's trips")
+
+    ax.set_yticks(range(7))
+    ax.set_yticklabels(days)
+    ax.set_xticks(range(24))
+    ax.set_xticklabels([f"{h:02d}" for h in range(24)], fontsize=8)
+    ax.set_xlabel("Hour of day")
+
+    for d in range(7):
+        for h in range(24):
+            val = matrix_pct[d, h]
+            if val > 0.005:
+                color = "white" if val > matrix_pct.max() * 0.6 else "black"
+                ax.text(h, d, f"{val:.0%}", ha="center", va="center",
+                        fontsize=6, color=color)
+
+    ax.axhline(4.5, color="white", linewidth=2)
+    ax.text(23.8, 5.5, "Weekend", ha="left", va="center", fontsize=9,
+            color="gray", style="italic")
+
+    plt.tight_layout()
+    out_path = out_dir / "validation_hourly_by_dow.png"
+    fig.savefig(out_path, dpi=150, bbox_inches="tight")
+    print(f"  Saved {out_path}")
+    plt.close(fig)
+
+
+def plot_duration_comparison(trip_stats: pd.DataFrame, out_dir: Path):
+    """Trip duration distributions per mode with TU reference markers."""
+    modes_order = ["WALKING", "BIKE", "CAR", "BUS", "SUBWAY", "TRAIN"]
+    colors_map = {"WALKING": "#f58231", "BIKE": "#4363d8", "CAR": "#3cb44b",
+                  "BUS": "#e6194b", "SUBWAY": "#911eb4", "TRAIN": "#42d4f4"}
+
+    mode_data = []
+    mode_labels = []
+    present_modes = []
+    for m in modes_order:
+        d = trip_stats[trip_stats["mode"] == m]["duration_min"]
+        d = d[(d > 0) & (d < 180)]
+        if len(d) > 5:
+            mode_data.append(d.values)
+            mode_labels.append(f"{m}\n(n={len(d)})")
+            present_modes.append(m)
+
+    if not mode_data:
+        return
+
+    fig, ax = plt.subplots(figsize=(12, 6))
+    fig.suptitle("Trip duration by mode: GPS vs TU Copenhagen 2024",
+                 fontsize=14, fontweight="bold")
+
+    bp = ax.boxplot(mode_data, labels=mode_labels, patch_artist=True,
+                    showfliers=False, widths=0.6)
+    for i, m in enumerate(present_modes):
+        bp["boxes"][i].set_facecolor(colors_map.get(m, "gray"))
+        bp["boxes"][i].set_alpha(0.5)
+        bp["medians"][i].set_color("black")
+        bp["medians"][i].set_linewidth(1.5)
+
+    for i, m in enumerate(present_modes):
+        if m in TU_DURATION_BY_MODE:
+            tu_dur = TU_DURATION_BY_MODE[m]
+            ax.plot(i + 1, tu_dur, marker="D", color="#D32F2F", markersize=10,
+                    zorder=5, markeredgecolor="white", markeredgewidth=1.5,
+                    label="TU reference" if i == 0 else "")
+
+    ax.axhline(TU_AVG_TRIP_DURATION_MIN, color="#D32F2F", linestyle="--",
+               alpha=0.5, linewidth=1)
+    ax.text(len(present_modes) + 0.3, TU_AVG_TRIP_DURATION_MIN + 1,
+            f"TU avg = {TU_AVG_TRIP_DURATION_MIN:.0f} min",
+            fontsize=9, color="#D32F2F", va="bottom")
+
+    gps_median = np.median(np.concatenate(mode_data))
+    ax.axhline(gps_median, color="#1565C0", linestyle="--", alpha=0.5,
+               linewidth=1)
+    ax.text(len(present_modes) + 0.3, gps_median + 1,
+            f"GPS median = {gps_median:.0f} min",
+            fontsize=9, color="#1565C0", va="bottom")
+
+    ax.set_ylabel("Trip duration (minutes)")
+    ax.set_ylim(0, 120)
+    ax.grid(True, alpha=0.3, axis="y")
+    ax.legend(fontsize=10, loc="upper right")
+
+    plt.tight_layout()
+    out_path = out_dir / "validation_duration_comparison.png"
+    fig.savefig(out_path, dpi=150, bbox_inches="tight")
+    print(f"  Saved {out_path}")
+    plt.close(fig)
+
+
+def plot_mode_maps(df: pd.DataFrame, out_dir: Path):
+    """One PNG density map per predicted mode showing all GPS pings."""
+    moves = df[df["state"] == "move"].dropna(subset=["predicted_mode"])
+    if len(moves) == 0:
+        print("  Skipping mode maps (no predictions)")
+        return
+
+    modes = ["WALKING", "BIKE", "CAR", "BUS", "SUBWAY", "TRAIN"]
+    cmaps = {
+        "WALKING": "Oranges", "BIKE": "Blues", "CAR": "Greens",
+        "BUS": "Reds", "SUBWAY": "Purples", "TRAIN": "cool",
+    }
+
+    lat_min, lat_max = moves["latitude"].quantile(0.001), moves["latitude"].quantile(0.999)
+    lon_min, lon_max = moves["longitude"].quantile(0.001), moves["longitude"].quantile(0.999)
+    aspect = 1 / np.cos(np.radians((lat_min + lat_max) / 2))
+
+    map_dir = out_dir / "mode_maps"
+    map_dir.mkdir(exist_ok=True)
+
+    for mode in modes:
+        pts = moves[moves["predicted_mode"] == mode]
+        if len(pts) < 10:
+            continue
+
+        lats = pts["latitude"].values
+        lons = pts["longitude"].values
+        mask = ((lats >= lat_min) & (lats <= lat_max) &
+                (lons >= lon_min) & (lons <= lon_max))
+        lats, lons = lats[mask], lons[mask]
+
+        fig, ax = plt.subplots(figsize=(12, 10))
+        fig.patch.set_facecolor("#1a1a2e")
+        ax.set_facecolor("#1a1a2e")
+
+        h = ax.hist2d(lons, lats, bins=600, cmap=cmaps.get(mode, "hot"),
+                       norm=plt.matplotlib.colors.LogNorm(vmin=1),
+                       range=[[lon_min, lon_max], [lat_min, lat_max]])
+
+        ax.set_aspect(aspect)
+        ax.set_title(f"{mode}  ({len(pts):,} points)",
+                     fontsize=16, fontweight="bold", color="white", pad=12)
+        ax.tick_params(colors="gray", labelsize=8)
+        for spine in ax.spines.values():
+            spine.set_color("gray")
+
+        cbar = fig.colorbar(h[3], ax=ax, shrink=0.7, pad=0.02)
+        cbar.set_label("GPS points (log scale)", color="white", fontsize=10)
+        cbar.ax.tick_params(colors="white", labelsize=8)
+
+        plt.tight_layout()
+        out_path = map_dir / f"map_{mode.lower()}.png"
+        fig.savefig(out_path, dpi=200, bbox_inches="tight", facecolor=fig.get_facecolor())
+        print(f"  Saved {out_path}")
+        plt.close(fig)
+
+    # Also an "all modes" combined map
+    fig, ax = plt.subplots(figsize=(12, 10))
+    fig.patch.set_facecolor("#1a1a2e")
+    ax.set_facecolor("#1a1a2e")
+
+    lats = moves["latitude"].values
+    lons = moves["longitude"].values
+    mask = ((lats >= lat_min) & (lats <= lat_max) &
+            (lons >= lon_min) & (lons <= lon_max))
+    h = ax.hist2d(lons[mask], lats[mask], bins=800, cmap="inferno",
+                   norm=plt.matplotlib.colors.LogNorm(vmin=1),
+                   range=[[lon_min, lon_max], [lat_min, lat_max]])
+    ax.set_aspect(aspect)
+    ax.set_title(f"All modes  ({mask.sum():,} points)",
+                 fontsize=16, fontweight="bold", color="white", pad=12)
+    ax.tick_params(colors="gray", labelsize=8)
+    for spine in ax.spines.values():
+        spine.set_color("gray")
+    cbar = fig.colorbar(h[3], ax=ax, shrink=0.7, pad=0.02)
+    cbar.set_label("GPS points (log scale)", color="white", fontsize=10)
+    cbar.ax.tick_params(colors="white", labelsize=8)
+
+    plt.tight_layout()
+    out_path = map_dir / "map_all_modes.png"
+    fig.savefig(out_path, dpi=200, bbox_inches="tight", facecolor=fig.get_facecolor())
+    print(f"  Saved {out_path}")
+    plt.close(fig)
+
+
 def plot_speed_vs_distance(trip_stats: pd.DataFrame, out_dir: Path):
     """Scatter plot of speed vs distance, colored by mode."""
     fig, ax = plt.subplots(figsize=(12, 8))
@@ -882,7 +1088,12 @@ def main():
     plot_speed_distributions(seg_stats, out_dir)
     plot_day_of_week(trip_stats, out_dir)
     plot_duration_by_mode(trip_stats, out_dir)
+    plot_hourly_by_dow(trip_stats, out_dir)
+    plot_duration_comparison(trip_stats, out_dir)
     plot_speed_vs_distance(seg_stats, out_dir)
+    # Density maps per mode (uses raw point-level data)
+    print("  Generating per-mode density maps...")
+    plot_mode_maps(df, out_dir)
     # Transit endpoints use segment-level data (endpoints near actual stations)
     plot_transit_endpoints(seg_stats, out_dir,
                            gtfs_dir=Path(args.gtfs_dir) if args.gtfs_dir else None)
