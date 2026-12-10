@@ -87,7 +87,7 @@ def main() -> None:
     ap.add_argument("--fresh", action="store_true", help="delete cached intermediate features first")
     args = ap.parse_args()
 
-    logging.basicConfig(level=logging.INFO, format="%(name)s — %(message)s")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s — %(message)s", datefmt="%H:%M:%S")
     cfg = C.make_config(args.variant, hierarchical=args.hierarchical)
 
     gps, trips = C.load_data("train" if args.split == "heldout" else "all")

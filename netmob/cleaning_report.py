@@ -21,7 +21,7 @@ from modedetect.cleaning import clean_gps
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(name)s — %(message)s")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s — %(message)s", datefmt="%H:%M:%S")
     cfg = C.make_config("motion_clean")
     gps, trips = C.load_data("all")
     gps = gps[[C.TRIP_KEY, "timestamp", "LATITUDE", "LONGITUDE"]]

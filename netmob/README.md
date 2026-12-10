@@ -50,7 +50,7 @@ python summarize.py
 the labels (per-mode p99 speed, non-walking stationary trips), while the
 Copenhagen and Google Timeline scripts clean the GPS without labels and compute
 speed from coordinates. The `*_clean` variants make training and prediction see
-the same data: `modedetect.cleaning.clean_gps()` (zigzag and spike fixes,
+the same data: `modedetect.cleaning.clean_gps()` (spike fix,
 thinning to one point per 5 s, stationary and unreliable-trip filters) runs in
 both `fit()` and `predict()`, speed is computed from coordinates, and the
 label-based filters are off. Everything else is as in `validate_pipeline.py`.
