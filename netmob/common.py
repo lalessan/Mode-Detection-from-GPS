@@ -87,14 +87,23 @@ VARIANTS = {
 CLEAN_SUFFIX = "_clean"
 VARIANTS.update({v + CLEAN_SUFFIX: d + ", cleaned GPS, coordinate speed"
                  for v, d in list(VARIANTS.items())})
+# "<variant>_dwell": adds the DWELL_* features (stop events at bus stops vs
+# elsewhere, per km) to separate buses from cars on the same streets.
+DWELL_SUFFIX = "_dwell"
+VARIANTS["full_clean_dwell"] = VARIANTS["full_clean"] + " + bus-stop dwell features"
 
 
 def base_variant(variant: str) -> str:
-    return variant.removesuffix(CLEAN_SUFFIX)
+    """Context data of a variant: full, gtfs or motion."""
+    return variant.removesuffix(DWELL_SUFFIX).removesuffix(CLEAN_SUFFIX)
 
 
 def is_clean(variant: str) -> bool:
-    return variant.endswith(CLEAN_SUFFIX)
+    return variant.removesuffix(DWELL_SUFFIX).endswith(CLEAN_SUFFIX)
+
+
+def has_dwell(variant: str) -> bool:
+    return variant.endswith(DWELL_SUFFIX)
 
 MODES = ["WALKING", "BIKE", "CAR", "BUS", "SUBWAY", "TRAIN", "TRAMWAY"]
 MODE_LABELS = {"WALKING": "Walking", "BIKE": "Bike", "CAR": "Car", "BUS": "Bus",
@@ -139,6 +148,8 @@ def make_config(variant: str, hierarchical: bool = False) -> ModeDetectConfig:
     )
     if is_clean(variant):
         settings.update(CLEAN_SETTINGS)
+    if has_dwell(variant):
+        settings["dwell_features"] = True
     return ModeDetectConfig(**settings)
 
 
@@ -177,6 +188,7 @@ def apply_eval_settings(model, variant: str, postprocess: bool = False) -> None:
     if is_clean(variant):  # models trained before a setting existed load its default
         for name, value in CLEAN_SETTINGS.items():
             setattr(model.config, name, value)
+    model.config.dwell_features = has_dwell(variant)
 
 
 def model_path(variant: str, split: str) -> Path:

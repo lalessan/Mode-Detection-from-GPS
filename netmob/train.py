@@ -44,14 +44,24 @@ SHARED_FROM_FULL = {
              "03b_bus_seq_features.parquet"],
 }
 THRESHOLDS_FILE = "speed_thresholds.json"
+# *_dwell variants only add stop-level features: reuse everything else,
+# including the per-point stop lookup (03_stop_point_cache.npz)
+SHARED_FOR_DWELL = ["01_gps_motion.parquet", "02_stats.parquet", "02_pct_map.parquet",
+                    "03_stop_point_cache.npz", "03a_metro_ep_features.parquet",
+                    "03b_bus_seq_features.parquet", "04_route_features.parquet",
+                    "04_route_signals.parquet"]
 
 
 def link_shared_cache(variant: str, split: str, ckpt: Path) -> None:
     """Symlink the full variant's context-independent checkpoints into this cache."""
-    if C.base_variant(variant) == "full":
+    if C.has_dwell(variant):
+        src = C.fit_cache_dir(variant.removesuffix(C.DWELL_SUFFIX), split)
+        names = SHARED_FOR_DWELL + [THRESHOLDS_FILE]
+    elif C.base_variant(variant) == "full":
         return
-    src = C.fit_cache_dir(full_of(variant), split)
-    names = SHARED_FROM_FULL[C.base_variant(variant)] + [THRESHOLDS_FILE]
+    else:
+        src = C.fit_cache_dir(full_of(variant), split)
+        names = SHARED_FROM_FULL[C.base_variant(variant)] + [THRESHOLDS_FILE]
     linked = []
     for name in names:
         if (src / name).exists() and not (ckpt / name).exists():
