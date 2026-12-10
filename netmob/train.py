@@ -52,8 +52,10 @@ SHARED_FOR_DWELL = ["01_gps_motion.parquet", "02_stats.parquet", "02_pct_map.par
 
 def link_shared_cache(variant: str, ckpt: Path) -> None:
     """Symlink full_clean's checkpoints that this variant shares into its cache."""
-    if C.drops_tram_endpoints(variant):
-        # same features as full_clean, three columns left out: reuse all of them
+    if C.drops_tram_endpoints(variant) and C.base_variant(variant) == "full":
+        # same features as full_clean, three columns left out: reuse all of them.
+        # Other *_notram variants (e.g. gtfs_clean_notram) fall through to their base's list,
+        # so they do not pick up OSM route features their config cannot compute at prediction.
         names = sorted(p.name for p in C.fit_cache_dir(FULL).iterdir()
                        if not p.name.startswith("05_") and p.name != THRESHOLDS_FILE)
     elif C.has_dwell(variant):

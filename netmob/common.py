@@ -87,6 +87,7 @@ VARIANTS = {
     # without the tram endpoint distances, which encode where in Paris a trip is
     # (see google_timeline/ and experiments.md GT-Run 14-15)
     "full_clean_notram": "GPS + GTFS stops + OSM routes, without tram endpoint distances",
+    "gtfs_clean_notram": "GPS + GTFS stops, without tram endpoint distances",
 }
 # the model reported in Section 3 and applied to Copenhagen (google_timeline/)
 MAIN_VARIANT = "full_clean_notram"
