@@ -61,6 +61,13 @@ python train.py --variant full_clean && python evaluate.py --variant full_clean
 python train.py --variant full_clean --split all && python evaluate.py --variant full_clean --split all
 ```
 
+To see which post-processing rule changes Level 4 (endpoint constraint,
+CAR→BUS, BUS-CAR-BUS sandwich, merge), after `evaluate.py --variant full_clean`:
+
+```bash
+python postprocess_ablation.py --variant full_clean          # ~1 min, uses the cached segment features
+```
+
 | variant | inputs |
 |---|---|
 | `full` | GPS + GTFS stops + OSM routes (the model applied in Copenhagen) |
