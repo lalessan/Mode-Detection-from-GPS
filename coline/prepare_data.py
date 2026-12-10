@@ -22,6 +22,7 @@ Usage:
     python prepare_data.py                              # every month under COLINE_RAW_DIR
     python prepare_data.py --years 2023 --months 3      # one month
     python prepare_data.py --overwrite                  # redo months already in data/
+    COLINE_WORK_DIR=/path/to/other python prepare_data.py --max-accuracy 30   # looser accuracy cut, kept apart
 """
 
 from __future__ import annotations
@@ -148,6 +149,7 @@ def prepare_month(year: int, month: int, n_jobs: int) -> None:
         counts[k + ("_points" if k in ("stop", "move", "move_short") else "")] = \
             int(sum(r[1][k] for r in results))
     counts["devices_with_trips"] = int(trips["aid"].nunique())
+    counts["max_accuracy_m"] = C.MAX_ACCURACY_M
     counts["seconds"] = round(time.time() - t0)
 
     C.DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -165,10 +167,15 @@ def main() -> None:
     ap.add_argument("--months", nargs="+", type=int, default=None)
     ap.add_argument("--n-jobs", type=int, default=C.N_JOBS, help="infostop worker processes")
     ap.add_argument("--overwrite", action="store_true", help="redo months that are already in data/")
+    ap.add_argument("--max-accuracy", type=float, default=C.MAX_ACCURACY_M,
+                    help=f"drop points with a worse horizontal accuracy, in m (default {C.MAX_ACCURACY_M:g}). "
+                         "Data prepared with another value overwrites data/: set COLINE_WORK_DIR to keep both")
     args = ap.parse_args()
     if args.raw_dir is None:
         raise SystemExit("Set COLINE_RAW_DIR in .env or pass --raw-dir.")
     C.RAW_DIR = args.raw_dir
+    C.MAX_ACCURACY_M = args.max_accuracy
+    print(f"accuracy cut {C.MAX_ACCURACY_M:g} m, writing to {C.DATA_DIR}")
 
     todo = raw_months(C.RAW_DIR, args.years, args.months)
     done = [ym for ym in todo if C.trips_path(*ym).exists()]

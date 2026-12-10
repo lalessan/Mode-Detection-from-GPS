@@ -12,8 +12,8 @@ The GPS panel over-represents long trips, so the per-mode distance distributions
 are also *reweighted*: each distance bin gets the weight TU share / GPS share of
 all trips, so that the overall distance distribution matches TU's. What is left
 is the difference in how the trips of each length are split across modes.
-Bins that start beyond the diagonal of the data's area (1-99% of trip starts)
-are not shown, and both distributions are renormalised over the shown bins.
+Only the bins that start within the diagonal of the data's area (1-99% of trip
+starts) are compared: both distributions, and the weights, are renormalised over them.
 
 Departure hour and weekday are in local time (Europe/Copenhagen).
 
@@ -113,22 +113,29 @@ def share(values, edges) -> np.ndarray:
 
 
 def distance_tables(trips: pd.DataFrame, cap_km: float) -> tuple[pd.DataFrame, pd.DataFrame]:
-    gps = share(trips["dist_km"], TU.DIST_EDGES)
-    weight = np.where(gps > 0, TU.DIST_OVERALL / np.where(gps > 0, gps, 1), 0.0)
+    """TU vs GPS shares per distance bin, over the bins that start within the area only
+    (longer trips cannot be seen whole). The reweighting factors are computed over the
+    same bins, so a handful of very long trips cannot get huge weights."""
     lo, hi = TU.DIST_EDGES[:-1], TU.DIST_EDGES[1:]
     shown = lo < cap_km
-    overall = pd.DataFrame({"bin": TU.DIST_BINS, "lo_km": lo, "hi_km": hi, "tu": TU.DIST_OVERALL,
-                            "gps": gps, "weight": weight, "shown": shown})
+    counts_all, _ = np.histogram(trips["dist_km"], bins=TU.DIST_EDGES)
+
+    def renorm(v):
+        v = np.where(shown, v, 0.0).astype(float)
+        return v / v.sum() if v.sum() > 0 else v
+
+    tu, gps = renorm(TU.DIST_OVERALL), renorm(counts_all)
+    weight = np.where(shown & (gps > 0), tu / np.where(gps > 0, gps, 1), np.nan)
+    overall = pd.DataFrame({"bin": TU.DIST_BINS, "lo_km": lo, "hi_km": hi, "shown": shown,
+                            "trips": counts_all, "tu": tu, "gps": gps, "weight": weight,
+                            "tu_all_bins": TU.DIST_OVERALL, "gps_all_bins": counts_all / max(counts_all.sum(), 1)})
     rows = []
     for mode in TU.TU_MODES:
-        d = trips.loc[trips["tu_mode"] == mode, "dist_km"]
-        counts, _ = np.histogram(d, bins=TU.DIST_EDGES)
-        w = counts * weight
+        counts, _ = np.histogram(trips.loc[trips["tu_mode"] == mode, "dist_km"], bins=TU.DIST_EDGES)
+        tu_m, gps_m, rw = renorm(TU.DIST_BY_MODE[mode]), renorm(counts), renorm(counts * np.nan_to_num(weight))
         for i, b in enumerate(TU.DIST_BINS):
             rows.append({"tu_mode": mode, "bin": b, "trips": int(counts[i]), "shown": bool(shown[i]),
-                         "tu": TU.DIST_BY_MODE[mode][i],
-                         "gps": counts[i] / max(counts.sum(), 1),
-                         "gps_reweighted": w[i] / w.sum() if w.sum() > 0 else 0.0})
+                         "tu": tu_m[i], "gps": gps_m[i], "gps_reweighted": rw[i]})
     return overall, pd.DataFrame(rows)
 
 
@@ -219,11 +226,15 @@ def print_summary(trips, modal, overall, by_mode_dist, by_mode) -> None:
     print(f"\nTrip length: TU mean {TU.AVG_TRIP_LENGTH_KM:.1f} km; GPS mean {trips['dist_km'].mean():.1f} km, "
           f"median {trips['dist_km'].median():.1f} km")
     print(f"\nAll trips by distance\n  {'bin':<12}{'TU':>6}{'GPS':>6}{'weight':>9}")
-    for r in overall.itertuples():
-        print(f"  {r.bin:<12}{r.tu:>6.0%}{r.gps:>6.0%}{r.weight:>8.2f}x")
+    for r in overall[overall["shown"]].itertuples():
+        w = f"{r.weight:.2f}x" if np.isfinite(r.weight) else "–"
+        print(f"  {r.bin:<12}{r.tu:>6.0%}{r.gps:>6.0%}{w:>9}")
+    hidden = overall[~overall["shown"]]
+    if len(hidden):
+        print(f"  (not compared: {', '.join(hidden['bin'])}, {int(hidden['trips'].sum()):,} GPS trips)")
     print("\nDistance by mode, reweighted (TU / GPS reweighted)")
-    tab = by_mode_dist.assign(cell=lambda d: [f"{t:.0%} / {g:.0%}" for t, g in zip(d["tu"], d["gps_reweighted"])])
-    print(tab.pivot(index="bin", columns="tu_mode", values="cell").reindex(TU.DIST_BINS)[TU.TU_MODES].to_string())
+    tab = by_mode_dist[by_mode_dist["shown"]].assign(cell=lambda d: [f"{t:.0%} / {g:.0%}" for t, g in zip(d["tu"], d["gps_reweighted"])])
+    print(tab.pivot(index="bin", columns="tu_mode", values="cell").reindex([b for b in TU.DIST_BINS if b in set(tab["bin"])])[TU.TU_MODES].to_string())
     sp = by_mode[by_mode["quantity"] == "speed_kmh"]
     print(f"\nSegment median speed (km/h)\n  {'mode':<10}{'p25':>7}{'p50':>7}{'p75':>7}{'TU':>6}{'n':>11}")
     for r in sp.itertuples():
