@@ -147,6 +147,10 @@ CLEAN_SETTINGS = dict(
     col_speed_kmh=None,         # speed from coordinates, as for Copenhagen / Google Timeline
     clean_gps=True,             # modedetect.cleaning.clean_gps in fit() and predict()
     fit_label_filters=False,    # no per-mode p99 speed / non-walking stationary trip filters
+    # The 2 km jump check (Google Timeline cell-tower bounces) drops ~45% of
+    # NetMob metro/train trips, whose jumps are signal gaps at plausible speed
+    # (cleaning_report.py). Impossible jumps are still caught by the 500 km/h check.
+    clean_max_jump_m=None,
 )
 
 
