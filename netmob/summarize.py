@@ -43,6 +43,7 @@ def main() -> None:
             "L4 all: exact excl. walk": l4.get("all", {}).get("exact_match_no_walk"),
             "L4 multi-modal: exact excl. walk": l4.get("multi_modal", {}).get("exact_match_no_walk"),
             "L4 single-mode falsely segmented": l4.get("single_modal", {}).get("falsely_segmented"),
+            "L4 single-mode falsely segmented excl. walk": l4.get("single_modal", {}).get("falsely_segmented_no_walk"),
         })
         per_mode = pd.read_csv(path.parent / "level3_per_mode.csv", index_col="mode")
         f1_cols[name] = per_mode["f1"]

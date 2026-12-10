@@ -366,6 +366,16 @@ def level4_analysis(seg, gt_df, out) -> dict:
         conf_mean=(conf_mean_col, "mean"),
     ).reset_index()
 
+    # Mode changes ignoring walking: drop walking segments, merge consecutive
+    # segments with the same mode. Walk-bus-walk and bus|bus both count as 1 run,
+    # since the survey does not list access/egress walks as separate modes.
+    ordered = seg.sort_values(["TRIP_KEY", "trip_key", "segment"])
+    nw = ordered[ordered["predicted_mode"].notna() & (ordered["predicted_mode"] != "WALKING")]
+    new_run = (nw["TRIP_KEY"] != nw["TRIP_KEY"].shift()) | (nw["predicted_mode"] != nw["predicted_mode"].shift())
+    runs = new_run.groupby(nw["TRIP_KEY"]).sum().rename("n_runs_no_walk")
+    trip_agg = trip_agg.merge(runs, left_on="TRIP_KEY", right_index=True, how="left")
+    trip_agg["n_runs_no_walk"] = trip_agg["n_runs_no_walk"].fillna(0).astype(int)
+
     merged = trip_agg.merge(gt_df, on="TRIP_KEY", how="inner")
     non_oos = merged[~merged["OOS"]].copy()
     non_oos["JACCARD"] = [C.jaccard(p, g) for p, g in zip(non_oos["PRED_SET"], non_oos["GT_SET"])]
@@ -382,9 +392,12 @@ def level4_analysis(seg, gt_df, out) -> dict:
             "exact_match": round((df["JACCARD"] == 1).mean(), 4),
             "exact_match_no_walk": round((df["JACCARD_NO_WALK"] == 1).mean(), 4),
             "falsely_segmented": round((df["n_segments"] > 1).mean(), 4),
+            # > 1 run of non-walking modes (walk-bus-walk is not a false split)
+            "falsely_segmented_no_walk": round((df["n_runs_no_walk"] > 1).mean(), 4),
             "avg_gt_modes": round(df["GT_SET"].apply(len).mean(), 2),
             "avg_segments": round(df["n_segments"].mean(), 2),
             "avg_pred_modes": round(df["PRED_SET"].apply(len).mean(), 2),
+            "avg_mode_runs_no_walk": round(df["n_runs_no_walk"].mean(), 2),
         }
 
     summary = {"single_modal": stats(sm), "multi_modal": stats(mm), "all": stats(non_oos)}
