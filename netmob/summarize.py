@@ -32,7 +32,7 @@ def main() -> None:
         lo, hi = l3["macro_f1_ci95"]
         head_rows.append({
             "run": name,
-            "inputs": m["description"],
+            "inputs": C.VARIANTS.get(m["variant"], m["description"]),
             "postprocess": m["postprocess"],
             "L3 trips": l3["trips"],
             "L3 accuracy": l3["accuracy"],
