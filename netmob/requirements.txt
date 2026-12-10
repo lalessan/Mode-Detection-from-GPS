@@ -1,7 +1,6 @@
-# modedetect, pinned to the commit used for the report (branch clean-gps:
-# adds clean_gps() and fixes the predict-side speed filter; fit() is unchanged
-# unless clean_gps / fit_label_filters are set)
-modedetect @ git+https://github.com/lalessan/modedetect.git@225e1fd
+# modedetect 0.2.0 (main). It cleans GPS by default; common.py pins the old
+# settings for the plain variants so they still reproduce validate_pipeline.py
+modedetect @ git+https://github.com/lalessan/modedetect.git@ee38bf3
 python-dotenv
 matplotlib
 tabulate

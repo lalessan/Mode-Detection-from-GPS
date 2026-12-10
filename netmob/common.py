@@ -146,12 +146,21 @@ def make_config(variant: str, hierarchical: bool = False) -> ModeDetectConfig:
         random_state=0,
         hierarchical=hierarchical,
     )
-    if is_clean(variant):
-        settings.update(CLEAN_SETTINGS)
+    settings.update(CLEAN_SETTINGS if is_clean(variant) else LEGACY_SETTINGS)
     if has_dwell(variant):
         settings["dwell_features"] = True
     return ModeDetectConfig(**settings)
 
+
+# validate_pipeline.py's behaviour, pinned explicitly: modedetect >= 0.2.0
+# cleans by default, so the plain variants must switch it off to stay a
+# reproduction.
+LEGACY_SETTINGS = dict(
+    clean_gps=False,
+    fit_label_filters=True,
+    predict_split_gaps=True,
+    predict_speed_ceiling=True,
+)
 
 # Only these settings differ for the *_clean variants
 CLEAN_SETTINGS = dict(
@@ -185,9 +194,9 @@ def apply_eval_settings(model, variant: str, postprocess: bool = False) -> None:
     model.config.pelt_fallback_penalties = [50, 20, 10]
     if postprocess:
         model.config.postprocess_enabled = True
-    if is_clean(variant):  # models trained before a setting existed load its default
-        for name, value in CLEAN_SETTINGS.items():
-            setattr(model.config, name, value)
+    # Models trained before a setting existed load its default: set it explicitly
+    for name, value in (CLEAN_SETTINGS if is_clean(variant) else LEGACY_SETTINGS).items():
+        setattr(model.config, name, value)
     model.config.dwell_features = has_dwell(variant)
 
 
