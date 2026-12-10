@@ -33,7 +33,6 @@ def main() -> None:
         head_rows.append({
             "run": name,
             "inputs": m["description"],
-            "evaluated on": "held-out people" if m["split"] == "heldout" else "OOF (all people)",
             "postprocess": m["postprocess"],
             "L3 trips": l3["trips"],
             "L3 accuracy": l3["accuracy"],
@@ -47,8 +46,7 @@ def main() -> None:
         })
         per_mode = pd.read_csv(path.parent / "level3_per_mode.csv", index_col="mode")
         f1_cols[name] = per_mode["f1"]
-        if m["split"] == "heldout":
-            n_trips = per_mode["n_trips"]
+        n_trips = per_mode["n_trips"]
 
     head = pd.DataFrame(head_rows).set_index("run")
     f1 = pd.DataFrame(f1_cols)

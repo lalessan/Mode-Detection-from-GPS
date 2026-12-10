@@ -1,8 +1,8 @@
 """Shared settings and helpers for the NetMob25 training/evaluation scripts.
 
-Everything that decides *what the model is* (config, label handling, GPS
-linking, evaluation settings) is copied from the modedetect side of
-``Mode-Detection-from-GPS/validate_pipeline.py`` so results are comparable.
+Everything that decides *what the model is* (config, label handling,
+evaluation settings) is defined here. Label handling and the PELT settings come
+from the original ``validate_pipeline.py``.
 
 Paths come from environment variables (or a ``.env`` file next to this module);
 see ``.env.example``.
@@ -27,7 +27,7 @@ except ImportError:  # python-dotenv is optional
 
 from modedetect import ModeDetectConfig
 
-# Show progress immediately in nohup/redirected logs
+# Show progress immediately in redirected logs
 sys.stdout.reconfigure(line_buffering=True)
 sys.stderr.reconfigure(line_buffering=True)
 
@@ -55,7 +55,7 @@ SPLIT_CSV = DATA_DIR / "person_split.csv"
 
 N_JOBS = int(os.environ.get("NETMOB_N_JOBS", "15"))
 
-# ── NetMob25 columns (as in validate_pipeline.py) ─────────────────────
+# ── NetMob25 columns ─────────────────────────────────────────────────
 TRIP_KEY = "KEY"
 PERSON_ID = "ID"            # in trips_dataset.csv
 GPS_PERSON = "FILE_NAME"    # in the linked GPS (CSV file stem = person ID)
@@ -63,7 +63,6 @@ MAIN_MODE = "Main_Mode"
 GT_MODE_COLS = ["Main_Mode", "Mode_1", "Mode_2", "Mode_3", "Mode_4", "Mode_5"]
 MULTI_MODAL_COLS = ["Multi_Modal", "MULTI_MODAL", "multi_modal"]
 
-# Label handling, identical to validate_pipeline.py
 MODE_REMAP = {
     "PRIV_CAR_DRIVER": "CAR",
     "PRIV_CAR_PASSENGER": "CAR",
@@ -74,47 +73,37 @@ MODE_REMAP = {
 MODE_DROP = ["OTHER", "PLANE", "ON_DEMAND", "ELECT_BIKE", "ELECT_SCOOTER", "TWO_WHEELER"]
 OOS_MODES = {"PLANE", "OTHER"}   # trips with these modes are excluded from Level 4
 
-# ── Model variants (context data used) ────────────────────────────────
+# ── Model variants ────────────────────────────────────────────────────
+# All variants are trained and applied on GPS cleaned by modedetect's
+# label-free clean_gps(), with speed computed from coordinates, so training and
+# prediction see the same data. They differ in the context data used.
+# (The names keep the "_clean" suffix of the runs on the server.)
 VARIANTS = {
-    "full": "GPS + GTFS stops + OSM routes",
-    "gtfs": "GPS + GTFS stops",
-    "motion": "GPS only",
+    "full_clean": "GPS + GTFS stops + OSM routes",
+    "gtfs_clean": "GPS + GTFS stops",
+    "motion_clean": "GPS only",
+    # adds the DWELL_* features (stop events at bus stops vs elsewhere, per km)
+    "full_clean_dwell": "GPS + GTFS stops + OSM routes + bus-stop dwell features",
 }
-# "<variant>_clean": same context data, but trained and applied on GPS cleaned by
-# modedetect's label-free clean_gps() (the Copenhagen / Google Timeline steps),
-# with speed computed from coordinates everywhere and without fit()'s
-# label-based trip filters, so training and prediction see the same data.
-CLEAN_SUFFIX = "_clean"
-VARIANTS.update({v + CLEAN_SUFFIX: d + ", cleaned GPS, coordinate speed"
-                 for v, d in list(VARIANTS.items())})
-# "<variant>_dwell": adds the DWELL_* features (stop events at bus stops vs
-# elsewhere, per km) to separate buses from cars on the same streets.
 DWELL_SUFFIX = "_dwell"
-VARIANTS["full_clean_dwell"] = VARIANTS["full_clean"] + " + bus-stop dwell features"
 
 
 def base_variant(variant: str) -> str:
     """Context data of a variant: full, gtfs or motion."""
-    return variant.removesuffix(DWELL_SUFFIX).removesuffix(CLEAN_SUFFIX)
-
-
-def is_clean(variant: str) -> bool:
-    return variant.removesuffix(DWELL_SUFFIX).endswith(CLEAN_SUFFIX)
+    return variant.removesuffix(DWELL_SUFFIX).removesuffix("_clean")
 
 
 def has_dwell(variant: str) -> bool:
     return variant.endswith(DWELL_SUFFIX)
+
 
 MODES = ["WALKING", "BIKE", "CAR", "BUS", "SUBWAY", "TRAIN", "TRAMWAY"]
 MODE_LABELS = {"WALKING": "Walking", "BIKE": "Bike", "CAR": "Car", "BUS": "Bus",
                "SUBWAY": "Metro", "TRAIN": "Train", "TRAMWAY": "Tram"}
 
 
-def make_config(variant: str, hierarchical: bool = False) -> ModeDetectConfig:
-    """The training config from validate_pipeline.run_modedetect_pipeline().
-
-    Only GTFS/OSM are switched off for the ablation variants.
-    """
+def make_config(variant: str) -> ModeDetectConfig:
+    """The training config. Only GTFS/OSM are switched off for the ablation variants."""
     if variant not in VARIANTS:
         raise ValueError(f"Unknown variant {variant!r}; choose from {list(VARIANTS)}")
     base = base_variant(variant)
@@ -130,7 +119,6 @@ def make_config(variant: str, hierarchical: bool = False) -> ModeDetectConfig:
         col_longitude="LONGITUDE",
         col_timestamp="timestamp",
         col_trip_key="KEY",
-        col_speed_kmh="SPEED",
         col_main_mode="Main_Mode",
         gtfs_dir=GTFS_DIR if use_gtfs else None,
         osm_routes_dir=OSM_ROUTES_DIR if use_osm else None,
@@ -144,25 +132,13 @@ def make_config(variant: str, hierarchical: bool = False) -> ModeDetectConfig:
         n_folds=5,
         n_jobs=N_JOBS,
         random_state=0,
-        hierarchical=hierarchical,
+        dwell_features=has_dwell(variant),
+        **CLEAN_SETTINGS,
     )
-    settings.update(CLEAN_SETTINGS if is_clean(variant) else LEGACY_SETTINGS)
-    if has_dwell(variant):
-        settings["dwell_features"] = True
     return ModeDetectConfig(**settings)
 
 
-# validate_pipeline.py's behaviour, pinned explicitly: modedetect >= 0.2.0
-# cleans by default, so the plain variants must switch it off to stay a
-# reproduction.
-LEGACY_SETTINGS = dict(
-    clean_gps=False,
-    fit_label_filters=True,
-    predict_split_gaps=True,
-    predict_speed_ceiling=True,
-)
-
-# Only these settings differ for the *_clean variants
+# GPS preparation, set explicitly (most are also modedetect >= 0.2.0 defaults)
 CLEAN_SETTINGS = dict(
     col_speed_kmh=None,         # speed from coordinates, as for Copenhagen / Google Timeline
     clean_gps=True,             # modedetect.cleaning.clean_gps in fit() and predict()
@@ -171,53 +147,49 @@ CLEAN_SETTINGS = dict(
     # NetMob metro/train trips, whose jumps are signal gaps at plausible speed
     # (cleaning_report.py). Impossible jumps are still caught by the 500 km/h check.
     clean_max_jump_m=None,
-    # predict() normally also splits trips at gaps > 300 s and drops points above
-    # the learned max speed; fit() does neither, so skip both to keep training
-    # and prediction identical. Only affects prediction (no retraining needed).
+    # predict() can also split trips at gaps > 300 s and drop points above the
+    # learned max speed; fit() does neither, so both stay off.
     predict_split_gaps=False,
     predict_speed_ceiling=False,
 )
 
 
 def apply_eval_settings(model, variant: str, postprocess: bool = False) -> None:
-    """Settings validate_pipeline.level4_multimodal() applies before segmenting.
-
-    Also restores the local GTFS/OSM paths, which are stripped when saving.
-    """
+    """Prediction settings: PELT segmentation (as in validate_pipeline.py's Level 4),
+    GPS preparation, and the local GTFS/OSM paths, which are stripped when saving."""
     cfg = make_config(variant)
     model.config.gtfs_dir = cfg.gtfs_dir
     model.config.osm_routes_dir = cfg.osm_routes_dir
-    model.config.n_jobs = N_JOBS   # validate_pipeline used min(15, cpus); only speed differs
+    model.config.n_jobs = N_JOBS
     model.config.pelt_model = "l2"
     model.config.pelt_jump = 20
     model.config.pelt_penalty = 100
     model.config.pelt_fallback_penalties = [50, 20, 10]
     if postprocess:
         model.config.postprocess_enabled = True
-    # Models trained before a setting existed load its default: set it explicitly
-    for name, value in (CLEAN_SETTINGS if is_clean(variant) else LEGACY_SETTINGS).items():
+    # Models trained before a setting existed load its old default: set it explicitly
+    for name, value in CLEAN_SETTINGS.items():
         setattr(model.config, name, value)
     model.config.dwell_features = has_dwell(variant)
 
 
-def model_path(variant: str, split: str) -> Path:
-    tag = "" if split == "heldout" else "_alltrain"
-    return MODELS_DIR / f"netmob25_{variant}{tag}.zip"
+def model_path(variant: str) -> Path:
+    """Model trained on the training people."""
+    return MODELS_DIR / f"netmob25_{variant}.zip"
 
 
-def fit_cache_dir(variant: str, split: str) -> Path:
-    return MODELS_DIR / f"fit_cache_{variant}_{split}"
+def fit_cache_dir(variant: str) -> Path:
+    return MODELS_DIR / f"fit_cache_{variant}_heldout"
 
 
-def output_dir(variant: str, split: str, postprocess: bool) -> Path:
-    name = variant + ("" if split == "heldout" else "_alltrain") + ("_pp" if postprocess else "")
-    return OUTPUT_DIR / name
+def output_dir(variant: str, postprocess: bool) -> Path:
+    return OUTPUT_DIR / (variant + ("_pp" if postprocess else ""))
 
 
 # ── Data access ───────────────────────────────────────────────────────
 
 def read_trips() -> pd.DataFrame:
-    """trips_dataset.csv, read exactly as validate_pipeline.py does."""
+    """trips_dataset.csv, as is (it repeats a few KEYs)."""
     return pd.read_csv(TRIPS_PATH)
 
 
@@ -241,7 +213,7 @@ def load_data(split: str) -> tuple[pd.DataFrame, pd.DataFrame]:
     return gps, trips
 
 
-# ── Ground truth (validate_pipeline._build_gt_sets + multi-modal flag) ─
+# ── Ground truth: labelled mode set per trip + multi-modal flag ───────
 
 def build_gt_sets(trips_df: pd.DataFrame) -> pd.DataFrame:
     available = [c for c in GT_MODE_COLS if c in trips_df.columns]

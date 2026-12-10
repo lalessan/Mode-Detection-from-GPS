@@ -189,10 +189,8 @@ def confidence(l3_csv: Path, l4_csv: Path | None, path: Path) -> None:
 # ── Per-mode F1 across variants ───────────────────────────────────────
 
 def run_label(run: str) -> str:
-    variant = run.removesuffix("_pp").removesuffix("_alltrain")
+    variant = run.removesuffix("_pp")
     text = C.VARIANTS.get(variant, variant)
-    if "_alltrain" in run:
-        text += " (OOF)"
     if run.endswith("_pp"):
         text += " + rules"
     return text

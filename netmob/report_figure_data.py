@@ -98,7 +98,7 @@ def main() -> None:
     del gps, g, per
 
     # ── 4. features of the training trips ─────────────────────────────
-    ck = C.fit_cache_dir("full_clean", "heldout")
+    ck = C.fit_cache_dir("full_clean")
     f = pd.read_parquet(ck / "02_stats.parquet",
                         columns=["trip_key", "Main_Mode", "STRAIGHTNESS", "VELOCITY_ENTROPY", "MED_PT_DIST_WGS84", "GAP_MEAN"])
     for name, cols_ in [("02_pct_map.parquet", ["SPEED_P90"]),

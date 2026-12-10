@@ -91,10 +91,10 @@ def main() -> None:
     ap.add_argument("--variant", choices=list(C.VARIANTS), default="full_clean")
     args = ap.parse_args()
 
-    model_file = C.model_path(args.variant, "heldout")
+    model_file = C.model_path(args.variant)
     model = ModeDetector.load(model_file)
     C.apply_eval_settings(model, args.variant, postprocess=True)
-    cache = E.FeatureCache(args.variant, "heldout", model_file)
+    cache = E.FeatureCache(args.variant, model_file)
     feats_path = cache.dir / f"segment_features_{E.pelt_tag(model.config)}.parquet"
     if not feats_path.exists():
         raise SystemExit(f"No cached segment features at {feats_path}; run evaluate.py --variant {args.variant} first.")

@@ -1,4 +1,4 @@
-"""Step 3: evaluate a trained model — validate_pipeline's Level 3 and Level 4.
+"""Step 3: evaluate a trained model on the held-out people.
 
 Level 3 — single-mode classification (per-mode F1, confusion matrix,
 confidence analysis, feature importance), plus the aggregate modal split.
@@ -6,26 +6,20 @@ Level 4 — multi-modal: every trip is segmented blindly; predicted mode sets
 are compared with labelled mode sets (Jaccard, exact match, with and without
 walking), plus segment-confidence analysis and mode-set confusion.
 
-Two ways to run it:
-
-  --split all      Reproduces validate_pipeline.py exactly: Level 3 from the
-                   out-of-fold predictions; Level 4 runs _predict_segmented on
-                   the GPS preprocessed during fit (fit checkpoint), with the
-                   same PELT settings.
-  --split heldout  Same metrics on the held-out people (never seen in
-                   training). Level 3 uses predict_proba per trip; Level 4 uses
-                   predict(segment=True), i.e. the path used on Copenhagen data.
+The test people are never seen in training. Level 3 classifies each trip
+whole; Level 4 segments every trip as predict(segment=True) does, which is the
+path used on the Copenhagen data.
 
 Features are computed once per model and cached in
-``models/eval_cache/<variant>_<split>_<model hash>/``: Level 3 and Level 4 share
+``models/eval_cache/<variant>_heldout_<model hash>/``: Level 3 and Level 4 share
 the preprocessed GPS, and a rerun (e.g. with --postprocess) skips feature
 extraction. Retraining the model changes its hash, so stale caches are never used.
 
-Outputs go to ``outputs/<variant>[_alltrain][_pp]/``. Figures are drawn by
+Outputs go to ``outputs/<variant>[_pp]/``. Figures are drawn by
 ``figures.py`` from the CSVs (rerun ``python figures.py`` to restyle).
 
 Usage:
-    python evaluate.py --variant full [--split heldout|all] [--postprocess] [--skip-level4] [--no-cache]
+    python evaluate.py --variant full_clean [--postprocess] [--skip-level4] [--no-cache]
 """
 
 from __future__ import annotations
@@ -46,24 +40,13 @@ import common as C
 import figures
 from modedetect import ModeDetector
 
-THRESHOLDS = [0.0, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95]   # as in validate_pipeline.py
+THRESHOLDS = [0.0, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95]   # confidence thresholds
 N_BOOT = 500
 
 
 def ordered_modes(labels) -> list[str]:
     present = set(labels)
     return [m for m in C.MODES if m in present] + sorted(present - set(C.MODES))
-
-
-# ── Level 3 inputs ────────────────────────────────────────────────────
-
-def level3_from_oof(variant: str) -> pd.DataFrame:
-    path = C.fit_cache_dir(variant, "all") / "05_oof_predictions.parquet"
-    if not path.exists():
-        raise SystemExit(f"No OOF predictions at {path}; run train.py --split all first.")
-    oof = pd.read_parquet(path)
-    return pd.DataFrame({"trip_key": oof["trip_key"].astype(str), "true": oof["true_label"],
-                         "pred": oof["pred_label"], "confidence": oof["confidence"]})
 
 
 # ── Feature extraction, once per model ────────────────────────────────
@@ -78,11 +61,11 @@ PREDICT_VERSION = "clean-gps-2"
 class FeatureCache:
     """Feature tables for one trained model; keyed by the model file and package version."""
 
-    def __init__(self, variant: str, split: str, model_file: Path, enabled: bool = True):
+    def __init__(self, variant: str, model_file: Path, enabled: bool = True):
         h = hashlib.sha1(Path(model_file).read_bytes())
         h.update(PREDICT_VERSION.encode())
         tag = h.hexdigest()[:12]
-        self.dir = C.MODELS_DIR / "eval_cache" / f"{variant}_{split}_{tag}"
+        self.dir = C.MODELS_DIR / "eval_cache" / f"{variant}_heldout_{tag}"
         self.enabled = enabled
 
     def get(self, name: str, build) -> pd.DataFrame:
@@ -304,42 +287,6 @@ def level3_analysis(res, model, gps, trips, out) -> dict:
 
 # ── Level 4 ───────────────────────────────────────────────────────────
 
-def level4_segment_all(model, variant, gt_df, cache: FeatureCache) -> pd.DataFrame:
-    """validate_pipeline.level4_multimodal(): fit-checkpoint GPS + _predict_segmented."""
-    ckpt = C.fit_cache_dir(variant, "all")
-    gps_motion_ckpt = ckpt / "01_gps_motion.parquet"
-    if not gps_motion_ckpt.exists():
-        raise SystemExit(f"No fit checkpoint at {gps_motion_ckpt}; run train.py --split all first.")
-    gps_key = model.config.col_trip_key
-    labelled = set(gt_df["TRIP_KEY"])
-
-    full_gps = pd.read_parquet(gps_motion_ckpt)
-    rsig_ckpt = ckpt / "04_route_signals.parquet"
-    if rsig_ckpt.exists():
-        rsig = pd.read_parquet(rsig_ckpt)
-        if len(rsig) == len(full_gps):
-            for c in [c for c in rsig.columns if c.startswith("_rsig_")]:
-                full_gps[c] = rsig[c].values
-        else:
-            print("  WARNING: route signal checkpoint size mismatch — skipping")
-    eval_gps = full_gps[full_gps[gps_key].astype(str).isin(labelled)]
-    del full_gps
-
-    n_mm = gt_df.loc[gt_df["IS_MULTIMODAL"], "TRIP_KEY"].isin(set(eval_gps[gps_key].astype(str))).sum()
-    print(f"  GPS points: {len(eval_gps):,} ({eval_gps[gps_key].nunique():,} trips; {n_mm:,} multi-modal)")
-    if n_mm == 0:
-        print("  WARNING: the fit checkpoint holds no multi-modal trips (fit() drops them before\n"
-              "  preprocessing), so Level 4 here only covers single-mode trips.")
-
-    model._ckpt_dir = ckpt
-
-    def build():
-        with all_candidate_columns(model):
-            return model._extract_segmented_features(eval_gps, model.config)
-    feats = cache.get(f"segment_features_fitgps_{pelt_tag(model.config)}.parquet", build)
-    return predict_segments(model, feats)
-
-
 def level4_heldout(model, prepared: PreparedGPS, gt_df, cache: FeatureCache) -> pd.DataFrame:
     """All in-scope test trips segmented, as predict(segment=True) does."""
     keys = set(gt_df.loc[~gt_df["OOS"], "TRIP_KEY"])
@@ -436,37 +383,34 @@ def level4_analysis(seg, gt_df, out) -> dict:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--variant", choices=list(C.VARIANTS), default="full")
-    ap.add_argument("--split", choices=["heldout", "all"], default="heldout")
+    ap.add_argument("--variant", choices=list(C.VARIANTS), default="full_clean")
     ap.add_argument("--postprocess", action="store_true",
-                    help="apply the consistency rules after segment classification (off in validate_pipeline)")
+                    help="apply the consistency rules after segment classification (off by default)")
     ap.add_argument("--skip-level4", action="store_true")
     ap.add_argument("--no-cache", action="store_true", help="recompute features instead of using the cache")
     args = ap.parse_args()
     logging.basicConfig(level=logging.WARNING, format="%(name)s — %(message)s")
 
-    out = C.output_dir(args.variant, args.split, args.postprocess)
+    out = C.output_dir(args.variant, args.postprocess)
     out.mkdir(parents=True, exist_ok=True)
 
-    model_file = C.model_path(args.variant, args.split)
+    model_file = C.model_path(args.variant)
     model = ModeDetector.load(model_file)
     C.apply_eval_settings(model, args.variant, postprocess=args.postprocess)
-    if model._hierarchical:
-        raise SystemExit("evaluate.py supports the flat model only (train without --hierarchical).")
-    cache = FeatureCache(args.variant, args.split, model_file, enabled=not args.no_cache)
+    cache = FeatureCache(args.variant, model_file, enabled=not args.no_cache)
 
-    gps, trips = C.load_data("test" if args.split == "heldout" else "all")
+    gps, trips = C.load_data("test")
     n_dup = int(trips[C.TRIP_KEY].duplicated().sum())
     if n_dup:
         n_keys = int(trips.loc[trips[C.TRIP_KEY].duplicated(keep=False), C.TRIP_KEY].nunique())
         print(f"  NOTE: trips_dataset.csv has {n_dup:,} extra rows for {n_keys:,} repeated KEYs "
-              f"(kept as in validate_pipeline.py)")
+              "(kept)")
     gt_df = C.build_gt_sets(trips)
     gt_df["TRIP_KEY"] = gt_df["TRIP_KEY"].astype(str)
-    print(f"[{args.variant}/{args.split}] {trips[C.PERSON_ID].nunique():,} people, "
+    print(f"[{args.variant}] {trips[C.PERSON_ID].nunique():,} people, "
           f"{gps[C.TRIP_KEY].nunique():,} trips with GPS")
 
-    metrics = {"variant": args.variant, "split": args.split, "description": C.VARIANTS[args.variant],
+    metrics = {"variant": args.variant, "description": C.VARIANTS[args.variant],
                "postprocess": args.postprocess}
 
     # Preprocess the in-scope test GPS once; Level 3 and Level 4 both use it.
@@ -474,17 +418,13 @@ def main() -> None:
     prepared = PreparedGPS(model, gps[gps[C.TRIP_KEY].astype(str).isin(scope)])
 
     print("\n" + "=" * 60 + "\nLEVEL 3: single-mode classification\n" + "=" * 60)
-    res = (level3_from_oof(args.variant) if args.split == "all"
-           else level3_heldout(model, prepared, trips, cache))
+    res = level3_heldout(model, prepared, trips, cache)
     metrics["level3"] = level3_analysis(res, model, gps, trips, out)
 
     if not args.skip_level4:
         print("\n" + "=" * 60 + "\nLEVEL 4: multi-modal (all trips segmented)\n" + "=" * 60)
         t0 = time.time()
-        if args.split == "all":
-            seg = level4_segment_all(model, args.variant, gt_df, cache)
-        else:
-            seg = level4_heldout(model, prepared, gt_df, cache)
+        seg = level4_heldout(model, prepared, gt_df, cache)
         print(f"  segmented + predicted in {time.time() - t0:.0f}s")
         metrics["level4"] = level4_analysis(seg, gt_df, out)
 
