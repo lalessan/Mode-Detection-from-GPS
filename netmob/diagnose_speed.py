@@ -55,8 +55,8 @@ def main() -> None:
     single = single.assign(true=label)[~label.isin(C.MODE_DROP) & label.notna()]
     have_gps = set(gps[C.TRIP_KEY])
     single = single[single[C.TRIP_KEY].isin(have_gps)]
-    sample = single.groupby("true", group_keys=False).apply(
-        lambda g: g.sample(min(len(g), max(1, args.trips // 7)), random_state=0))
+    # up to trips/7 per mode (works across pandas versions)
+    sample = single.sample(frac=1, random_state=0).groupby("true").head(max(1, args.trips // 7))
     sgps = gps[gps[C.TRIP_KEY].isin(set(sample[C.TRIP_KEY]))]
     truth = dict(zip(sample[C.TRIP_KEY].astype(str), sample["true"]))
     print(f"sample: {len(sample)} single-mode test trips, {len(sgps):,} points")
