@@ -1,6 +1,6 @@
-# modedetect 0.2.0 (main). It cleans GPS by default; common.py pins the old
-# settings for the plain variants so they still reproduce validate_pipeline.py
-modedetect @ git+https://github.com/lalessan/modedetect.git@ee38bf3
+# modedetect 0.2.1 (main). It cleans GPS by default; common.py pins the old
+# settings for the plain variants. 0.2.1 removed the CAR -> BUS post-processing rule.
+modedetect @ git+https://github.com/lalessan/modedetect.git@30048fe
 python-dotenv
 matplotlib
 tabulate

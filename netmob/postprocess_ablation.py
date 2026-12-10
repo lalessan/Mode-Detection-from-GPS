@@ -8,14 +8,14 @@ takes about a minute.
 Rules (modedetect.postprocessing.postprocess_segments):
   endpoint    SUBWAY/TRAIN/TRAMWAY segments whose start or end is > 300 m
               from a station get their next most likely mode
-  car_to_bus  CAR segments with bus evidence and mean speed <= 25 m/s -> BUS
   sandwich    short CAR segment between two BUS segments -> BUS
   merge       adjacent segments with the same mode are merged
 
 The library has no switch per rule, so a rule is turned off by hiding its
-inputs: endpoint without the *_DIST_EP_MAX_M columns, car_to_bus with
-SPEED_AVG = inf (fails its speed check), sandwich without GPS_POINTS and
-TOTAL_TIME (then treated as long), merge by restoring the segment numbers.
+inputs: endpoint without the *_DIST_EP_MAX_M columns, sandwich without
+GPS_POINTS and TOTAL_TIME (then treated as long), merge by restoring the
+segment numbers. modedetect < 0.2.1 also had a CAR -> BUS rule; it was removed
+after this ablation showed it relabelled ~7,000 car trips as bus.
 Each rule uses nothing that another rule needs from those inputs.
 
 Outputs in outputs/<variant>_pp_ablation/:
@@ -41,7 +41,7 @@ from modedetect.postprocessing import EP_THRESHOLDS, postprocess_segments
 import common as C
 import evaluate as E
 
-RULES = ("endpoint", "car_to_bus", "sandwich", "merge")
+RULES = ("endpoint", "sandwich", "merge")
 EP_COLS = [col for col, _ in EP_THRESHOLDS.values()]
 
 COMBOS = {"none": ()}
@@ -54,8 +54,6 @@ def hide_inputs(feats: pd.DataFrame, off: set[str]) -> pd.DataFrame:
     f = feats.copy()
     if "endpoint" in off:
         f = f.drop(columns=[c for c in EP_COLS if c in f.columns])
-    if "car_to_bus" in off:
-        f["SPEED_AVG"] = np.inf
     if "sandwich" in off:
         f = f.drop(columns=[c for c in ("GPS_POINTS", "TOTAL_TIME") if c in f.columns])
     return f
