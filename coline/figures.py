@@ -228,6 +228,36 @@ def fig_density(d: Path) -> None:
     _save(fig, d / "fig_density")
 
 
+def fig_car_roads(d: Path) -> None:
+    """Share of trips, by predicted main mode, that run >= 1 km along a motorway or
+    motortrafikvej (closed to bikes and pedestrians)."""
+    f = d / "car_roads.csv"
+    if not f.exists():
+        return
+    r = pd.read_csv(f)
+    r = r[(r["level"] == "trips") & (r["n"] >= 20)]
+    allr = r[r["mode"] == "ALL"].iloc[0]
+    r = r[r["mode"] != "ALL"]
+    fig, ax = plt.subplots(figsize=(4.8, 0.34 * len(r) + 1.0))
+    y = np.arange(len(r))
+    ax.barh(y, r["share_using"], color=[GPS_COLOR if m == "CAR" else SERIES[0] for m in r["mode"]], height=0.62)
+    for i, row in enumerate(r.itertuples()):
+        ax.text(row.share_using + 0.006, i, f"{row.share_using:.1%}  ({row.n_using:,} of {row.n:,})",
+                va="center", fontsize=8.5, color=TEXT)
+    ax.axvline(allr["share_using"], color=TEXT_2, ls="--", lw=0.9)
+    ax.text(allr["share_using"], -0.75, f"all trips {allr['share_using']:.1%}", fontsize=8, color=TEXT_2, ha="left")
+    ax.set_yticks(y, [C.MODE_LABELS.get(m, m) for m in r["mode"]])
+    ax.invert_yaxis()
+    ax.set_xlim(0, max(r["share_using"].max(), allr["share_using"]) * 1.6)
+    ax.xaxis.set_major_formatter(PercentFormatter(1, decimals=0))
+    ax.tick_params(axis="y", length=0)
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+    ax.set_xlabel("Trips with ≥ 1 km on a motorway or motortrafikvej", color=TEXT_2)
+    ax.set_title("Trips on car-only roads, by predicted main mode")
+    _save(fig, d / "fig_car_roads")
+
+
 def make_tu_figures(d: Path) -> None:
     d = Path(d)
     n = json.loads((d / "summary.json").read_text())["trips"]
@@ -243,6 +273,7 @@ def make_tu_figures(d: Path) -> None:
                  "fig_distance_by_mode", None, log=True)
     fig_speed_vs_distance(d)
     fig_density(d)
+    fig_car_roads(d)
 
 
 if __name__ == "__main__":

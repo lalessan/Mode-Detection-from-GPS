@@ -28,6 +28,9 @@ Writes outputs/<run>/tu/:
   speed_vs_distance.csv              a sample of segments (distance, speed, mode)
   density.npz                        GPS points per map cell and predicted mode
   segment_stats.parquet, trip_stats.parquet
+  car_roads.csv                      per predicted mode: share of trips / segments that run at least
+                                     1 km along a motorway or motortrafikvej (closed to bikes and
+                                     pedestrians), and share of their km on those roads
   transit_endpoints.html             metro/train/bus segment ends and stations (with --gtfs-dir)
   fig_*.png/.pdf                     figures.py
 
@@ -214,6 +217,79 @@ def transit_endpoints(seg: pd.DataFrame, out: Path, gtfs_dir: Path | None) -> No
     m.save(str(out / "transit_endpoints.html"))
 
 
+# ── Car-only roads ────────────────────────────────────────────────────
+# Danish motorways (motorvej) and motortrafikvej (OSM motorroad=yes) are closed to
+# bicycles and pedestrians, so a trip that runs along one is in a motor vehicle.
+CAR_ROAD_RADIUS_M = 25.0   # a point is on a car-only road within this distance of one
+CAR_ROAD_MIN_KM = 1.0      # a trip "uses" car-only roads with at least this much along them
+                           # (crossing a motorway on a bridge gives one or two points)
+DENSIFY_M = 10.0
+
+
+def car_only_road_points(roads_file: Path, bbox) -> np.ndarray:
+    """(lat, lon) in radians every ~10 m along the car-only roads inside bbox."""
+    import shapely
+    r = pd.read_parquet(roads_file, columns=["highway", "motorroad", "geometry"])
+    r = r[r["highway"].isin(["motorway", "motorway_link"]) | (r["motorroad"] == "yes")]
+    parts = shapely.get_parts(shapely.from_wkb(r["geometry"].to_numpy()))
+    xy, line = shapely.get_coordinates(parts, return_index=True)
+    lon, lat = xy[:, 0], xy[:, 1]
+    a = np.flatnonzero(line[1:] == line[:-1])
+    b = a + 1
+    n = np.maximum(np.ceil(C.NC.haversine_m(lat[a], lon[a], lat[b], lon[b]) / DENSIFY_M).astype(int), 1)
+    k = np.repeat(np.arange(len(a)), n)
+    f = (np.arange(n.sum()) - np.repeat(np.cumsum(n) - n, n)) / np.repeat(n, n)
+    plat = np.r_[lat[a][k] + f * (lat[b] - lat[a])[k], lat]
+    plon = np.r_[lon[a][k] + f * (lon[b] - lon[a])[k], lon]
+    lat0, lat1, lon0, lon1 = bbox
+    keep = (plat >= lat0) & (plat <= lat1) & (plon >= lon0) & (plon <= lon1)
+    return np.radians(np.c_[plat[keep], plon[keep]])
+
+
+def car_road_km(point_files: list[Path], seg: pd.DataFrame, roads_file: Path) -> pd.DataFrame:
+    """Per segment: km between consecutive points that are both on a car-only road."""
+    from sklearn.neighbors import BallTree
+    m = 0.05
+    bbox = (min(seg["start_lat"].min(), seg["end_lat"].min()) - m, max(seg["start_lat"].max(), seg["end_lat"].max()) + m,
+            min(seg["start_lon"].min(), seg["end_lon"].min()) - m, max(seg["start_lon"].max(), seg["end_lon"].max()) + m)
+    road = car_only_road_points(roads_file, bbox)
+    print(f"  {len(road) * DENSIFY_M / 1000:,.0f} km of motorway / motortrafikvej in the area")
+    tree = BallTree(road, metric="haversine")
+    parts = []
+    for f in point_files:
+        p = pd.read_parquet(f, columns=["trip_key", "timestamp", "latitude", "longitude", "segment"]) \
+            .sort_values(["trip_key", "timestamp"], kind="mergesort")
+        X = np.radians(p[["latitude", "longitude"]].to_numpy())
+        on = np.zeros(len(p), dtype=bool)
+        for i in range(0, len(X), 500_000):
+            d, _ = tree.query(X[i:i + 500_000], k=1)
+            on[i:i + 500_000] = d[:, 0] * 6_371_000 <= CAR_ROAD_RADIUS_M
+        tk, sg = p["trip_key"].to_numpy(), p["segment"].to_numpy()
+        same = np.r_[False, (tk[1:] == tk[:-1]) & (sg[1:] == sg[:-1])]
+        lat, lon = p["latitude"].to_numpy(), p["longitude"].to_numpy()
+        step = C.NC.haversine_m(np.r_[lat[:1], lat[:-1]], np.r_[lon[:1], lon[:-1]], lat, lon)
+        both = same & on & np.r_[False, on[:-1]]
+        parts.append(pd.DataFrame({"trip_key": tk, "segment": sg, "car_road_km": np.where(both, step, 0.0) / 1000})
+                     .groupby(["trip_key", "segment"], sort=False)["car_road_km"].sum().reset_index())
+    return pd.concat(parts, ignore_index=True)
+
+
+def car_road_table(seg: pd.DataFrame, trips: pd.DataFrame, km: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Share of trips / segments of each predicted mode that use car-only roads."""
+    s = seg.merge(km, on=["trip_key", "segment"], how="left").fillna({"car_road_km": 0.0})
+    t = trips.merge(s.groupby("trip_key")["car_road_km"].sum().rename("car_road_km"),
+                    left_on="trip_key", right_index=True, how="left").fillna({"car_road_km": 0.0})
+    rows = []
+    for level, df in (("trips", t), ("segments", s)):
+        for mode in ["ALL"] + [m for m in C.MODES if m in set(df["predicted_mode"])]:
+            d = df if mode == "ALL" else df[df["predicted_mode"] == mode]
+            using = d["car_road_km"] >= CAR_ROAD_MIN_KM
+            rows.append({"level": level, "mode": mode, "n": len(d), "n_using": int(using.sum()),
+                         "share_using": round(using.mean(), 4),
+                         "share_of_km": round(d["car_road_km"].sum() / max(d["dist_km"].sum(), 1e-9), 4)})
+    return pd.DataFrame(rows), t
+
+
 # ── Console summary (as validate_tu_copenhagen.py) ────────────────────
 
 def print_summary(trips, modal, overall, by_mode_dist, by_mode) -> None:
@@ -251,6 +327,9 @@ def main() -> None:
     ap.add_argument("--gtfs-dir", type=Path, default=None,
                     help="GTFS folder for the stations on the transit endpoint map (default: none, no stations)")
     ap.add_argument("--no-maps", action="store_true", help="skip the density and transit endpoint maps")
+    ap.add_argument("--roads", type=Path, default=C.OSM_ROUTES_DIR / "driving.parquet" if C.OSM_ROUTES_DIR else None,
+                    help="OSM driving network with highway/motorroad tags (default: COLINE_OSM_ROUTES_DIR/driving.parquet)")
+    ap.add_argument("--no-roads", action="store_true", help="skip the car-only road check")
     args = ap.parse_args()
 
     run_dir = C.OUTPUT_DIR / args.run
@@ -294,6 +373,24 @@ def main() -> None:
         "modal_split": {r.tu_mode: {"tu": r.tu, "gps": round(r.gps, 4)} for r in modal.itertuples()},
         "modal_split_abs_diff_pp": round(100 * float((modal["gps"] - modal["tu"]).abs().sum()) / 2, 1),
     }
+    point_files = month_files(run_dir, "points", args.years, args.months)
+    roads = None
+    if not args.no_roads and args.roads is not None and args.roads.exists() and point_files:
+        print("\nCar-only roads (motorway, motortrafikvej) ...")
+        roads, trips_roads = car_road_table(seg, trips, car_road_km(point_files, seg, args.roads))
+        roads.to_csv(out / "car_roads.csv", index=False)
+        t_all = roads[(roads["level"] == "trips") & (roads["mode"] == "ALL")].iloc[0]
+        on = trips_roads[trips_roads["car_road_km"] >= CAR_ROAD_MIN_KM]
+        summary["car_only_roads"] = {
+            "radius_m": CAR_ROAD_RADIUS_M, "min_km": CAR_ROAD_MIN_KM,
+            "trips_using": float(t_all["share_using"]),
+            "share_of_trip_km": float(t_all["share_of_km"]),
+            "using_by_main_mode": {r.mode: r.share_using for r in roads[roads["level"] == "trips"].itertuples()
+                                   if r.mode != "ALL"},
+            "main_mode_of_trips_using": on["predicted_mode"].value_counts(normalize=True).round(4).to_dict(),
+        }
+    elif not args.no_roads:
+        print(f"\nCar-only road check skipped (no road file {args.roads} or no points)")
     (out / "summary.json").write_text(json.dumps(summary, indent=2))
     modal.to_csv(out / "modal_split.csv", index=False, float_format="%.4f")
     overall.to_csv(out / "distance_overall.csv", index=False, float_format="%.4f")
@@ -307,10 +404,19 @@ def main() -> None:
     trips.to_parquet(out / "trip_stats.parquet", index=False)
 
     print_summary(trips, modal, overall, by_mode_dist, by_mode)
+    if roads is not None:
+        cr = summary["car_only_roads"]
+        print(f"\nCar-only roads: {cr['trips_using']:.1%} of all trips run >= {CAR_ROAD_MIN_KM:g} km along a motorway "
+              f"or motortrafikvej ({cr['share_of_trip_km']:.1%} of all trip km)")
+        print(f"  {'main mode':<10}{'trips':>10}{'using':>9}{'share of km':>13}")
+        for r in roads[(roads["level"] == "trips") & (roads["mode"] != "ALL")].itertuples():
+            print(f"  {r.mode:<10}{r.n:>10,}{r.share_using:>9.1%}{r.share_of_km:>13.1%}")
+        print("  main mode of the trips that use them: "
+              + ", ".join(f"{m} {v:.0%}" for m, v in cr["main_mode_of_trips_using"].items()))
 
     if not args.no_maps:
         print("\nMaps ...")
-        density_maps(month_files(run_dir, "points", args.years, args.months), seg, out)
+        density_maps(point_files, seg, out)
         transit_endpoints(seg, out, args.gtfs_dir)
     figures.make_tu_figures(out)
     print(f"\nWrote tables and figures to {out}")
