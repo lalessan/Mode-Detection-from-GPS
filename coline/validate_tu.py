@@ -1,0 +1,309 @@
+"""Step 3: compare the predictions with the TU Copenhagen Area 2024 travel survey.
+
+The port of ``../validate_tu_copenhagen.py``. There is no ground truth for this
+data: the check is whether the predicted trips look like the travel that a
+representative survey reports (modal split, trip length per mode, timing, speed).
+
+Trips and their main mode follow TU: a trip's main mode is the mode of its
+longest segment (by distance); its distance and duration are the sums over its
+segments. Segments with fewer than 2 points or no duration are left out.
+
+The GPS panel over-represents long trips, so the per-mode distance distributions
+are also *reweighted*: each distance bin gets the weight TU share / GPS share of
+all trips, so that the overall distance distribution matches TU's. What is left
+is the difference in how the trips of each length are split across modes.
+Bins that start beyond the diagonal of the data's area (1-99% of trip starts)
+are not shown, and both distributions are renormalised over the shown bins.
+
+Departure hour and weekday are in local time (Europe/Copenhagen).
+
+Writes outputs/<run>/tu/:
+  summary.json                       trips, segments, devices, months, area diagonal, averages
+  modal_split.csv                    TU vs GPS share of trips by TU mode
+  distance_overall.csv               TU vs GPS share of trips per distance bin, reweighting factor
+  distance_by_mode.csv               per TU mode and bin: TU, GPS, GPS reweighted
+  hourly.csv, dow.csv, hourly_by_dow.csv
+  by_mode.csv                        per predicted mode: quantiles of segment speed, trip duration
+                                     and trip distance, with the TU reference value
+  speed_vs_distance.csv              a sample of segments (distance, speed, mode)
+  density.npz                        GPS points per map cell and predicted mode
+  segment_stats.parquet, trip_stats.parquet
+  transit_endpoints.html             metro/train/bus segment ends and stations (with --gtfs-dir)
+  fig_*.png/.pdf                     figures.py
+
+Usage:
+    python validate_tu.py                                # main model, every predicted month
+    python validate_tu.py --run full_clean_notram_pp_p20 --years 2023
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+import common as C
+import figures
+import tu_reference as TU
+
+QUANTILES = [5, 25, 50, 75, 95]
+MAP_BINS = 600
+SAMPLE_SEGMENTS = 50_000
+
+
+# ── Loading ───────────────────────────────────────────────────────────
+
+def month_files(run_dir: Path, sub: str, years=None, months=None) -> list[Path]:
+    files = []
+    for p in sorted((run_dir / sub).glob("*_*.parquet")):
+        y, m = (int(x) for x in p.stem.split("_"))
+        if (not years or y in years) and (not months or m in months):
+            files.append(p)
+    return files
+
+
+def load_segments(files: list[Path]) -> pd.DataFrame:
+    seg = pd.concat([pd.read_parquet(f) for f in files], ignore_index=True)
+    n = len(seg)
+    seg = seg[(seg["n_points"] >= 2) & (seg["duration_min"] > 0) & seg["median_speed_kmh"].notna()]
+    seg = seg.reset_index(drop=True)
+    print(f"{len(seg):,} segments ({n - len(seg):,} with < 2 points or no duration left out), "
+          f"{seg['trip_key'].nunique():,} trips, {seg['aid'].nunique():,} devices")
+    seg["tu_mode"] = seg["predicted_mode"].map(TU.TO_TU_MODE).fillna("OTHER")
+    local = pd.to_datetime(seg["start"]).dt.tz_localize("UTC").dt.tz_convert(C.LOCAL_TZ)
+    seg["dep_hour"], seg["dep_dow"] = local.dt.hour, local.dt.dayofweek
+    return seg
+
+
+def trips_from_segments(seg: pd.DataFrame) -> pd.DataFrame:
+    """One row per trip; main mode = the mode of the longest segment (TU's rule)."""
+    seg = seg.sort_values(["trip_key", "start"], kind="mergesort")
+    main = seg.loc[seg.groupby("trip_key", sort=False)["dist_km"].idxmax(), ["trip_key", "predicted_mode"]]
+    trips = seg.groupby("trip_key", sort=False).agg(
+        aid=("aid", "first"),
+        dist_km=("dist_km", "sum"),
+        duration_min=("duration_min", "sum"),
+        dep_hour=("dep_hour", "first"),
+        dep_dow=("dep_dow", "first"),
+        start_lat=("start_lat", "first"), start_lon=("start_lon", "first"),
+        end_lat=("end_lat", "last"), end_lon=("end_lon", "last"),
+        n_segments=("segment", "size"),
+        n_points=("n_points", "sum"),
+    ).join(main.set_index("trip_key")).reset_index()
+    trips["tu_mode"] = trips["predicted_mode"].map(TU.TO_TU_MODE).fillna("OTHER")
+    trips["speed_kmh"] = trips["dist_km"] / (trips["duration_min"] / 60)
+    return trips
+
+
+def area_diagonal_km(trips: pd.DataFrame) -> float:
+    """Diagonal of the box holding 98% of trip starts: longer trips cannot be seen whole."""
+    lat0, lat1 = trips["start_lat"].quantile([0.01, 0.99])
+    lon0, lon1 = trips["start_lon"].quantile([0.01, 0.99])
+    return float(C.NC.haversine_m(lat0, lon0, lat1, lon1) / 1000)
+
+
+# ── Tables ────────────────────────────────────────────────────────────
+
+def share(values, edges) -> np.ndarray:
+    counts, _ = np.histogram(values, bins=edges)
+    return counts / max(counts.sum(), 1)
+
+
+def distance_tables(trips: pd.DataFrame, cap_km: float) -> tuple[pd.DataFrame, pd.DataFrame]:
+    gps = share(trips["dist_km"], TU.DIST_EDGES)
+    weight = np.where(gps > 0, TU.DIST_OVERALL / np.where(gps > 0, gps, 1), 0.0)
+    lo, hi = TU.DIST_EDGES[:-1], TU.DIST_EDGES[1:]
+    shown = lo < cap_km
+    overall = pd.DataFrame({"bin": TU.DIST_BINS, "lo_km": lo, "hi_km": hi, "tu": TU.DIST_OVERALL,
+                            "gps": gps, "weight": weight, "shown": shown})
+    rows = []
+    for mode in TU.TU_MODES:
+        d = trips.loc[trips["tu_mode"] == mode, "dist_km"]
+        counts, _ = np.histogram(d, bins=TU.DIST_EDGES)
+        w = counts * weight
+        for i, b in enumerate(TU.DIST_BINS):
+            rows.append({"tu_mode": mode, "bin": b, "trips": int(counts[i]), "shown": bool(shown[i]),
+                         "tu": TU.DIST_BY_MODE[mode][i],
+                         "gps": counts[i] / max(counts.sum(), 1),
+                         "gps_reweighted": w[i] / w.sum() if w.sum() > 0 else 0.0})
+    return overall, pd.DataFrame(rows)
+
+
+def mode_quantiles(df: pd.DataFrame, col: str, quantity: str, level: str, ref: dict,
+                   clip: tuple[float, float] | None = None) -> list[dict]:
+    rows = []
+    for mode in C.MODES:
+        v = df.loc[df["predicted_mode"] == mode, col].dropna()
+        if clip:
+            v = v[(v > clip[0]) & (v < clip[1])]
+        if len(v) <= 5:
+            continue
+        q = np.percentile(v, QUANTILES)
+        rows.append({"quantity": quantity, "level": level, "mode": mode, "n": len(v),
+                     **{f"p{p}": round(x, 3) for p, x in zip(QUANTILES, q)},
+                     "mean": round(v.mean(), 3), "tu_reference": ref.get(mode, np.nan)})
+    return rows
+
+
+def density_maps(point_files: list[Path], seg: pd.DataFrame, out: Path) -> None:
+    """GPS points per cell and predicted mode, on a grid over 99.8% of segment ends."""
+    ends_lat = pd.concat([seg["start_lat"], seg["end_lat"]])
+    ends_lon = pd.concat([seg["start_lon"], seg["end_lon"]])
+    lat0, lat1 = ends_lat.quantile([0.001, 0.999])
+    lon0, lon1 = ends_lon.quantile([0.001, 0.999])
+    lat_edges, lon_edges = np.linspace(lat0, lat1, MAP_BINS + 1), np.linspace(lon0, lon1, MAP_BINS + 1)
+    grids = {m: np.zeros((MAP_BINS, MAP_BINS), dtype=np.int64) for m in C.MODES}
+    for f in point_files:
+        p = pd.read_parquet(f, columns=["latitude", "longitude", "predicted_mode"])
+        for mode, g in p.groupby("predicted_mode"):
+            if mode in grids:
+                h, _, _ = np.histogram2d(g["latitude"], g["longitude"], bins=[lat_edges, lon_edges])
+                grids[mode] += h.astype(np.int64)
+    np.savez_compressed(out / "density.npz", lat_edges=lat_edges, lon_edges=lon_edges,
+                        modes=np.array(C.MODES), **grids)
+
+
+def transit_endpoints(seg: pd.DataFrame, out: Path, gtfs_dir: Path | None) -> None:
+    """Interactive map: where metro, train and bus segments start and end, and the stations."""
+    try:
+        import folium
+    except ImportError:
+        print("  transit endpoint map skipped (folium is not installed)")
+        return
+    transit = seg[seg["predicted_mode"].isin(["SUBWAY", "TRAIN", "BUS"])]
+    if len(transit) < 5:
+        return
+    m = folium.Map(location=[55.68, 12.57], zoom_start=12, attr="Esri",
+                   tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}")
+    colors = {"SUBWAY": "#911eb4", "TRAIN": "#42d4f4", "BUS": "#e6194b"}
+    for mode, color in colors.items():
+        d = transit[transit["predicted_mode"] == mode]
+        if d.empty:
+            continue
+        fg = folium.FeatureGroup(name=f"{mode} segments (n={len(d)})")
+        for r in d.itertuples():
+            for lat, lon, op, what in ((r.start_lat, r.start_lon, 0.6, "start"), (r.end_lat, r.end_lon, 0.3, "end")):
+                folium.CircleMarker([lat, lon], radius=4, color=color, fill=True, fill_opacity=op,
+                                    popup=f"{mode} {what}: {r.dist_km:.1f} km").add_to(fg)
+        fg.add_to(m)
+    if gtfs_dir is not None:
+        from modedetect.features.stops import load_gtfs_stops
+        folder = gtfs_dir
+        if not list(gtfs_dir.glob("*.zip")):     # feeds by period: use the latest
+            subdirs = [d for d in sorted(gtfs_dir.iterdir()) if d.is_dir() and list(d.glob("*.zip"))]
+            folder = subdirs[-1] if subdirs else gtfs_dir
+        stops = load_gtfs_stops(folder)
+        for code, name, color in ((1, "Metro", "#911eb4"), (2, "Rail", "#42d4f4")):
+            st = stops[stops["route_type_set"].apply(lambda s: code in s if isinstance(s, (list, set)) else False)]
+            fg = folium.FeatureGroup(name=f"{name} stations ({len(st)}, {folder.name})")
+            for r in st.itertuples():
+                folium.CircleMarker([r.stop_lat, r.stop_lon], radius=8, color=color, fill=False, weight=2,
+                                    popup=getattr(r, "stop_name", name)).add_to(fg)
+            fg.add_to(m)
+    folium.LayerControl(collapsed=False).add_to(m)
+    m.save(str(out / "transit_endpoints.html"))
+
+
+# ── Console summary (as validate_tu_copenhagen.py) ────────────────────
+
+def print_summary(trips, modal, overall, by_mode_dist, by_mode) -> None:
+    print("\n" + "=" * 72)
+    print("GPS predictions vs TU Copenhagen Area 2024")
+    print("=" * 72)
+    print(f"\nModal split (share of trips)\n  {'mode':<12}{'TU':>8}{'GPS':>8}{'diff':>8}{'trips':>12}")
+    for r in modal.itertuples():
+        print(f"  {r.tu_mode:<12}{r.tu:>7.1%}{r.gps:>8.1%}{r.gps - r.tu:>+8.1%}{r.trips:>12,}")
+    print(f"\nTrip length: TU mean {TU.AVG_TRIP_LENGTH_KM:.1f} km; GPS mean {trips['dist_km'].mean():.1f} km, "
+          f"median {trips['dist_km'].median():.1f} km")
+    print(f"\nAll trips by distance\n  {'bin':<12}{'TU':>6}{'GPS':>6}{'weight':>9}")
+    for r in overall.itertuples():
+        print(f"  {r.bin:<12}{r.tu:>6.0%}{r.gps:>6.0%}{r.weight:>8.2f}x")
+    print("\nDistance by mode, reweighted (TU / GPS reweighted)")
+    tab = by_mode_dist.assign(cell=lambda d: [f"{t:.0%} / {g:.0%}" for t, g in zip(d["tu"], d["gps_reweighted"])])
+    print(tab.pivot(index="bin", columns="tu_mode", values="cell").reindex(TU.DIST_BINS)[TU.TU_MODES].to_string())
+    sp = by_mode[by_mode["quantity"] == "speed_kmh"]
+    print(f"\nSegment median speed (km/h)\n  {'mode':<10}{'p25':>7}{'p50':>7}{'p75':>7}{'TU':>6}{'n':>11}")
+    for r in sp.itertuples():
+        print(f"  {r.mode:<10}{r.p25:>7.1f}{r.p50:>7.1f}{r.p75:>7.1f}{r.tu_reference:>6.0f}{r.n:>11,}")
+
+
+# ── main ──────────────────────────────────────────────────────────────
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--run", default=C.MAIN_VARIANT, help="output folder of predict.py")
+    ap.add_argument("--years", nargs="+", type=int, default=None)
+    ap.add_argument("--months", nargs="+", type=int, default=None)
+    ap.add_argument("--gtfs-dir", type=Path, default=None,
+                    help="GTFS folder for the stations on the transit endpoint map (default: none, no stations)")
+    ap.add_argument("--no-maps", action="store_true", help="skip the density and transit endpoint maps")
+    args = ap.parse_args()
+
+    run_dir = C.OUTPUT_DIR / args.run
+    files = month_files(run_dir, "segments", args.years, args.months)
+    if not files:
+        raise SystemExit(f"No predictions in {run_dir / 'segments'} (run predict.py first).")
+    out = run_dir / "tu"
+    out.mkdir(parents=True, exist_ok=True)
+    print(f"[{args.run}] {len(files)} months: {files[0].stem} to {files[-1].stem}")
+
+    seg = load_segments(files)
+    trips = trips_from_segments(seg)
+    cap = area_diagonal_km(trips)
+    print(f"Area diagonal (98% of trip starts): {cap:.0f} km; distance bins starting beyond it are not shown")
+
+    n = len(trips)
+    modal = pd.DataFrame([{"tu_mode": m, "tu": TU.MODAL_SPLIT[m],
+                           "trips": int((trips["tu_mode"] == m).sum()),
+                           "gps": (trips["tu_mode"] == m).sum() / n} for m in TU.TU_MODES])
+    overall, by_mode_dist = distance_tables(trips, cap)
+    hourly = pd.DataFrame({"hour": range(24), "tu": TU.HOURLY_SHARE,
+                           "gps": share(trips["dep_hour"], np.arange(25))})
+    dow = pd.DataFrame({"dow": range(7), "day": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+                        "tu": TU.DOW_SHARE, "gps": share(trips["dep_dow"], np.arange(8))})
+    hod = pd.crosstab(trips["dep_dow"], trips["dep_hour"]).reindex(index=range(7), columns=range(24), fill_value=0)
+    by_mode = pd.DataFrame(
+        mode_quantiles(seg, "median_speed_kmh", "speed_kmh", "segments", TU.SPEED_BY_MODE)
+        + mode_quantiles(trips, "duration_min", "duration_min", "trips", TU.DURATION_BY_MODE, clip=(0, 180))
+        + mode_quantiles(trips, "dist_km", "dist_km", "trips", {}))
+    sample = seg.sample(min(SAMPLE_SEGMENTS, len(seg)), random_state=0)[["predicted_mode", "dist_km", "median_speed_kmh"]]
+
+    summary = {
+        "run": args.run, "months": [f.stem for f in files],
+        "segments": int(len(seg)), "trips": n, "devices": int(trips["aid"].nunique()),
+        "multi_modal_trips": round(float((trips["n_segments"] > 1).mean()), 4),
+        "area_diagonal_km": round(cap, 1),
+        "trip_km": {"mean": round(trips["dist_km"].mean(), 2), "median": round(trips["dist_km"].median(), 2),
+                    "tu_mean": TU.AVG_TRIP_LENGTH_KM},
+        "trip_min": {"mean": round(trips["duration_min"].mean(), 2),
+                     "median": round(trips["duration_min"].median(), 2), "tu_mean": TU.AVG_TRIP_DURATION_MIN},
+        "modal_split": {r.tu_mode: {"tu": r.tu, "gps": round(r.gps, 4)} for r in modal.itertuples()},
+        "modal_split_abs_diff_pp": round(100 * float((modal["gps"] - modal["tu"]).abs().sum()) / 2, 1),
+    }
+    (out / "summary.json").write_text(json.dumps(summary, indent=2))
+    modal.to_csv(out / "modal_split.csv", index=False, float_format="%.4f")
+    overall.to_csv(out / "distance_overall.csv", index=False, float_format="%.4f")
+    by_mode_dist.to_csv(out / "distance_by_mode.csv", index=False, float_format="%.4f")
+    hourly.to_csv(out / "hourly.csv", index=False, float_format="%.4f")
+    dow.to_csv(out / "dow.csv", index=False, float_format="%.4f")
+    hod.to_csv(out / "hourly_by_dow.csv")
+    by_mode.to_csv(out / "by_mode.csv", index=False)
+    sample.to_csv(out / "speed_vs_distance.csv", index=False, float_format="%.3f")
+    seg.to_parquet(out / "segment_stats.parquet", index=False)
+    trips.to_parquet(out / "trip_stats.parquet", index=False)
+
+    print_summary(trips, modal, overall, by_mode_dist, by_mode)
+
+    if not args.no_maps:
+        print("\nMaps ...")
+        density_maps(month_files(run_dir, "points", args.years, args.months), seg, out)
+        transit_endpoints(seg, out, args.gtfs_dir)
+    figures.make_tu_figures(out)
+    print(f"\nWrote tables and figures to {out}")
+
+
+if __name__ == "__main__":
+    main()
