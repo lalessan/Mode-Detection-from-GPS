@@ -3,7 +3,7 @@
 The model is a NetMob25 model trained by ``netmob/train.py``. It is applied with
 the report's prediction settings (``netmob/common.py``: label-free GPS cleaning,
 coordinate speed, PELT segmentation). Two settings are changed for this data,
-both label-free and both from ``../predict_copenhagen.py``:
+both label-free and both from the old ``predict_copenhagen.py`` (git tag pre-cleanup):
 
 * the zigzag fix (``clean_zigzag_angle_deg = 150``): some devices interleave two
   location streams with offset clocks, so the path jumps back and forth. A point

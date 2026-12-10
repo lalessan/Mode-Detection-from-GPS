@@ -2,7 +2,7 @@
 
 These scripts apply the NetMob25 models from [`../netmob`](../netmob) to the large-scale Copenhagen GPS data and compare the result with the Danish National Travel Survey (TU), Copenhagen Area 2024. There is no ground truth for this data. The check is whether the predicted trips look like the travel that a representative survey reports: modal split, trip length per mode, timing and speed.
 
-This replaces `../predict_copenhagen.py` and `../validate_tu_copenhagen.py`. Their trip detection, Copenhagen-specific cleaning and TU comparison are kept. The cleaning they did by hand (zigzag fix, spike fix, thinning, stationary filter) now comes from `modedetect.cleaning.clean_gps`, which is the cleaning the NetMob models were trained with.
+This replaces the old `predict_copenhagen.py` and `validate_tu_copenhagen.py` (removed; they are in the git tag `pre-cleanup`). Their trip detection, Copenhagen-specific cleaning and TU comparison are kept. The cleaning they did by hand (zigzag fix, spike fix, thinning, stationary filter) now comes from `modedetect.cleaning.clean_gps`, which is the cleaning the NetMob models were trained with.
 
 ## Set-up
 

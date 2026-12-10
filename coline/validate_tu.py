@@ -1,6 +1,6 @@
 """Step 3: compare the predictions with the TU Copenhagen Area 2024 travel survey.
 
-The port of ``../validate_tu_copenhagen.py``. There is no ground truth for this
+The port of the old ``validate_tu_copenhagen.py`` (git tag pre-cleanup). There is no ground truth for this
 data: the check is whether the predicted trips look like the travel that a
 representative survey reports (modal split, trip length per mode, timing, speed).
 

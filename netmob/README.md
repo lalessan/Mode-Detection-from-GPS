@@ -7,7 +7,7 @@ These scripts train the [`modedetect`](https://github.com/lalessan/modedetect) m
 - **People, not trips, are split.** 80% of people are used for training and 20% are held out for testing. People repeat the same journeys, so a split by trip would overestimate performance.
 - **Cleaning.** Training and test GPS are prepared identically: `modedetect.cleaning.clean_gps()` (spike fix, thinning to one point per 5 s, stationary and unreliable-trip filters) runs in both `fit()` and `predict()`, and speed is computed from coordinates. The 2 km jump filter is off, because it removed about 45% of NetMob metro and train trips; trips are not split at gaps in prediction; and no speed ceiling is applied. The settings are in `common.CLEAN_SETTINGS`.
 - **Endpoint distances.** The distances from a trip's start and end to the nearest metro, train and tram station are capped at 2 km (modedetect 0.3.0). Beyond that, they mostly encode where in Île-de-France a trip is, which does not transfer to other cities. `report_figure_data.py` plots the uncapped cached values.
-- **Label handling and segmentation.** The mode mapping, excluded modes and Level 4 PELT settings are those of the original `validate_pipeline.py`.
+- **Label handling and segmentation.** The mode mapping, excluded modes and Level 4 PELT settings are those of the original `validate_pipeline.py` (removed; git tag `pre-cleanup`).
 
 ## Running
 

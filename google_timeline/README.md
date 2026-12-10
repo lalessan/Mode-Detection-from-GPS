@@ -2,7 +2,7 @@
 
 These scripts apply the NetMob25 models from [`../netmob`](../netmob) to one person's Google Timeline location history in Copenhagen and compare the predictions with Google's own activity recognition. There is no ground truth: Google's labels are coarse (on foot, bicycle, in vehicle) and also make mistakes, so the result is **agreement with Google**, not accuracy.
 
-This replaces `../predict_google_timeline.py`. The spike fix, thinning, stationary filter and trip-quality filter that script did by hand now come from `modedetect.cleaning.clean_gps`, which is the cleaning the NetMob models were trained with.
+This replaces the old `predict_google_timeline.py` (removed; it is in the git tag `pre-cleanup`). The spike fix, thinning, stationary filter and trip-quality filter that script did by hand now come from `modedetect.cleaning.clean_gps`, which is the cleaning the NetMob models were trained with.
 
 ## Set-up
 

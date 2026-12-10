@@ -1,4 +1,4 @@
-"""TU Copenhagen Area 2024 reference values (from ../validate_tu_copenhagen.py).
+"""TU Copenhagen Area 2024 reference values (from the old validate_tu_copenhagen.py, git tag pre-cleanup).
 
 Reference: Christiansen & Anderson (2025), "The Danish National Travel Survey
 Annual Statistical Report: Copenhagen Area 2024", DTU. DOI: 10.11581/dtu:00000034

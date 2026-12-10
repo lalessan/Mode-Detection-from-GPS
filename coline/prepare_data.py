@@ -6,7 +6,7 @@ device (``aid``) separately. Stops are places where the device stays at least
 5 min within 30 m; a trip is the movement between two stops, and a gap longer
 than 5 min starts a new one. Moving periods with fewer than 10 points, shorter
 than 3 min, or that never get 150 m from their centroid are not trips.
-These are the settings of ``../predict_copenhagen.py``.
+These are the settings of the old ``predict_copenhagen.py`` (git tag pre-cleanup).
 
 No GPS cleaning happens here. predict.py cleans the trips with modedetect's
 ``clean_gps`` (zigzag and spike fix, thinning, stationary and unreliable-trip
