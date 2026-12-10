@@ -82,8 +82,8 @@ def changed_segments(rule, base, res, gt_df) -> pd.DataFrame:
     d = d[d["from"] != d["to"]].merge(gt_df, on="TRIP_KEY")
     d = d[~d["OOS"]]
     d["labelled_modes"] = d["GT_SET"].map(lambda s: "+".join(sorted(s)))
-    helped = [t in g and f not in g for f, t, g in zip(d["from"], d["to"], d["GT_SET"])]
-    hurt = [f in g and t not in g for f, t, g in zip(d["from"], d["to"], d["GT_SET"])]
+    helped = np.array([t in g and f not in g for f, t, g in zip(d["from"], d["to"], d["GT_SET"])], dtype=bool)
+    hurt = np.array([f in g and t not in g for f, t, g in zip(d["from"], d["to"], d["GT_SET"])], dtype=bool)
     d["effect"] = np.select([helped, hurt], ["helped", "hurt"], "neutral")
     return d.drop(columns=["GT_SET", "OOS"])
 
