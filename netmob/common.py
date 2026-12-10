@@ -84,16 +84,19 @@ VARIANTS = {
     "motion_clean": "GPS only",
     # adds the DWELL_* features (stop events at bus stops vs elsewhere, per km)
     "full_clean_dwell": "GPS + GTFS stops + OSM routes + bus-stop dwell features",
-    # without the tram endpoint distances, which encode where in Paris a trip is
-    # (see google_timeline/ and experiments.md GT-Run 14-15)
-    "full_clean_notram": "GPS + GTFS stops + OSM routes, without tram endpoint distances",
-    "gtfs_clean_notram": "GPS + GTFS stops, without tram endpoint distances",
+    # without the GTFS tram stop features, which encode where in Paris a trip is and are
+    # empty in a city without trams (see google_timeline/ and experiments.md GT-Run 14-16)
+    "full_clean_notram": "GPS + GTFS stops + OSM routes, without tram stop features",
+    "gtfs_clean_notram": "GPS + GTFS stops, without tram stop features",
 }
 # the model reported in Section 3 and applied to Copenhagen (google_timeline/)
 MAIN_VARIANT = "full_clean_notram"
 DWELL_SUFFIX = "_dwell"
 NOTRAM_SUFFIX = "_notram"
-TRAM_ENDPOINT_FEATURES = ["TRAM_DIST_START_M", "TRAM_DIST_END_M", "TRAM_DIST_EP_MAX_M"]
+TRAM_ENDPOINT_FEATURES = ["TRAM_DIST_START_M", "TRAM_DIST_END_M", "TRAM_DIST_EP_MAX_M",
+                          # nearest tram stop along the trip; STOPS_CLOSEST_TRAM_P20 is the percentile
+                          # the fit selects on NetMob25 (check the name if the training data change)
+                          "MIN_DIST_TRAM", "DURATION_TRAM", "STOPS_CLOSEST_TRAM_P20"]
 
 
 def base_variant(variant: str) -> str:
